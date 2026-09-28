@@ -28,21 +28,69 @@ public sealed class ServerAgentLoop(
     private HeartbeatResponse? _desired;
     private TimeSpan _pollInterval = TimeSpan.FromSeconds(Math.Max(5, config.Server?.PollIntervalSeconds ?? 30));
     private bool _recovered;
+    private readonly SemaphoreSlim _heartbeatGate = new(1, 1);
 
     /// <summary>How often a running job renews its lease and checks for cancellation.</summary>
     public TimeSpan LeaseRenewalInterval { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How often the background heartbeat loop pings the server, independent of the poll/job cycle.</summary>
+    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(60);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Agent {AgentId} connected to {Server}, polling every {Interval}",
             server.AgentId, config.Server?.Url, _pollInterval);
 
+        // Runs alongside the poll/job loop so a long job (e.g. a multi-hour backup) never delays
+        // the heartbeat: RunOnceAsync only reaches its own heartbeat call once its whole job list is done.
+        var heartbeatLoop = HeartbeatLoopAsync(stoppingToken);
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await RunOnceAsync(stoppingToken);
+                    updates?.ReportHealthy();
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    // Server unreachable etc.: already retried inside the client; try again next cycle.
+                    logger.LogWarning(ex, "Poll cycle failed");
+
+                    // The agent itself works, the server is not reachable: must not roll back a fresh update.
+                    if (IsServerUnavailable(ex))
+                        updates?.ReportHealthy();
+                }
+
+                try
+                {
+                    await Task.Delay(_pollInterval, time, stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            await heartbeatLoop;
+        }
+    }
+
+    private async Task HeartbeatLoopAsync(CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
-                updates?.ReportHealthy();
+                await Task.Delay(HeartbeatInterval, time, stoppingToken);
+                await HeartbeatAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -50,21 +98,7 @@ public sealed class ServerAgentLoop(
             }
             catch (Exception ex)
             {
-                // Server unreachable etc.: already retried inside the client; try again next cycle.
-                logger.LogWarning(ex, "Poll cycle failed");
-
-                // The agent itself works, the server is not reachable: must not roll back a fresh update.
-                if (IsServerUnavailable(ex))
-                    updates?.ReportHealthy();
-            }
-
-            try
-            {
-                await Task.Delay(_pollInterval, time, stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
+                logger.LogWarning(ex, "Background heartbeat failed");
             }
         }
     }
@@ -140,19 +174,28 @@ public sealed class ServerAgentLoop(
 
     private async Task HeartbeatAsync(CancellationToken ct)
     {
-        var request = new HeartbeatRequest
+        // Guards against the background heartbeat loop and RunOnceAsync's own call overlapping.
+        await _heartbeatGate.WaitAsync(ct);
+        try
         {
-            Hostname = Environment.MachineName,
-            Version = AgentVersion.Current,
-            ResticVersion = config.ResticManifest.Version,
-            OsVersion = RuntimeInformation.OSDescription,
-            LastBackupAt = ledger.LastSuccessfulBackupAt(),
-            RunningJobs = ledger.RunningJobIds(),
-            FreeDiskSpace = FreeDiskSpace(),
-        };
-        var response = await server.HeartbeatAsync(updates?.Describe(request) ?? request, ct);
-        _desired = response;
-        _pollInterval = TimeSpan.FromSeconds(Math.Max(5, response.PollIntervalSeconds));
+            var request = new HeartbeatRequest
+            {
+                Hostname = Environment.MachineName,
+                Version = AgentVersion.Current,
+                ResticVersion = config.ResticManifest.Version,
+                OsVersion = RuntimeInformation.OSDescription,
+                LastBackupAt = ledger.LastSuccessfulBackupAt(),
+                RunningJobs = ledger.RunningJobIds(),
+                FreeDiskSpace = FreeDiskSpace(),
+            };
+            var response = await server.HeartbeatAsync(updates?.Describe(request) ?? request, ct);
+            _desired = response;
+            _pollInterval = TimeSpan.FromSeconds(Math.Max(5, response.PollIntervalSeconds));
+        }
+        finally
+        {
+            _heartbeatGate.Release();
+        }
     }
 
     private async Task RunJobAsync(AgentJobDto job, CancellationToken stoppingToken)
