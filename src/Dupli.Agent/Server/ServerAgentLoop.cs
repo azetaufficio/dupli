@@ -11,8 +11,10 @@ using Microsoft.Extensions.Logging;
 namespace Dupli.Agent.Server;
 
 /// <summary>
-/// Server-driven mode: recover interrupted jobs, flush unacknowledged results, heartbeat, poll,
-/// run at most one job at a time. Lease renewal doubles as the cancellation channel.
+/// Server-driven mode: recover interrupted jobs, flush unacknowledged results, poll, run at most one job
+/// at a time. Heartbeat runs on its own cadence (<see cref="HeartbeatLoopAsync"/>), independent of the
+/// poll/job cycle, so a long job never makes the agent look offline. Lease renewal doubles as the
+/// cancellation channel.
 /// </summary>
 public sealed class ServerAgentLoop(
     ServerClient server,
@@ -28,7 +30,6 @@ public sealed class ServerAgentLoop(
     private HeartbeatResponse? _desired;
     private TimeSpan _pollInterval = TimeSpan.FromSeconds(Math.Max(5, config.Server?.PollIntervalSeconds ?? 30));
     private bool _recovered;
-    private readonly SemaphoreSlim _heartbeatGate = new(1, 1);
 
     /// <summary>How often a running job renews its lease and checks for cancellation.</summary>
     public TimeSpan LeaseRenewalInterval { get; init; } = TimeSpan.FromSeconds(60);
@@ -41,8 +42,6 @@ public sealed class ServerAgentLoop(
         logger.LogInformation("Agent {AgentId} connected to {Server}, polling every {Interval}",
             server.AgentId, config.Server?.Url, _pollInterval);
 
-        // Runs alongside the poll/job loop so a long job (e.g. a multi-hour backup) never delays
-        // the heartbeat: RunOnceAsync only reaches its own heartbeat call once its whole job list is done.
         var heartbeatLoop = HeartbeatLoopAsync(stoppingToken);
         try
         {
@@ -83,13 +82,14 @@ public sealed class ServerAgentLoop(
         }
     }
 
+    /// <summary>Sole owner of the heartbeat: fires immediately, then again every <see cref="HeartbeatInterval"/>,
+    /// regardless of how long the poll/job cycle takes.</summary>
     private async Task HeartbeatLoopAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(HeartbeatInterval, time, stoppingToken);
                 await HeartbeatAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -98,7 +98,16 @@ public sealed class ServerAgentLoop(
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Background heartbeat failed");
+                logger.LogWarning(ex, "Heartbeat failed");
+            }
+
+            try
+            {
+                await Task.Delay(HeartbeatInterval, time, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
             }
         }
     }
@@ -113,7 +122,6 @@ public sealed class ServerAgentLoop(
         }
 
         await FlushReportsAsync(ct);
-        await HeartbeatAsync(ct);
 
         foreach (var job in await server.GetJobsAsync(ct))
         {
@@ -172,30 +180,23 @@ public sealed class ServerAgentLoop(
         }
     }
 
-    private async Task HeartbeatAsync(CancellationToken ct)
+    /// <summary>One heartbeat. Public so tests can drive it deterministically, same as <see cref="RunOnceAsync"/>;
+    /// in the running agent only <see cref="HeartbeatLoopAsync"/> calls it.</summary>
+    public async Task HeartbeatAsync(CancellationToken ct)
     {
-        // Guards against the background heartbeat loop and RunOnceAsync's own call overlapping.
-        await _heartbeatGate.WaitAsync(ct);
-        try
+        var request = new HeartbeatRequest
         {
-            var request = new HeartbeatRequest
-            {
-                Hostname = Environment.MachineName,
-                Version = AgentVersion.Current,
-                ResticVersion = config.ResticManifest.Version,
-                OsVersion = RuntimeInformation.OSDescription,
-                LastBackupAt = ledger.LastSuccessfulBackupAt(),
-                RunningJobs = ledger.RunningJobIds(),
-                FreeDiskSpace = FreeDiskSpace(),
-            };
-            var response = await server.HeartbeatAsync(updates?.Describe(request) ?? request, ct);
-            _desired = response;
-            _pollInterval = TimeSpan.FromSeconds(Math.Max(5, response.PollIntervalSeconds));
-        }
-        finally
-        {
-            _heartbeatGate.Release();
-        }
+            Hostname = Environment.MachineName,
+            Version = AgentVersion.Current,
+            ResticVersion = config.ResticManifest.Version,
+            OsVersion = RuntimeInformation.OSDescription,
+            LastBackupAt = ledger.LastSuccessfulBackupAt(),
+            RunningJobs = ledger.RunningJobIds(),
+            FreeDiskSpace = FreeDiskSpace(),
+        };
+        var response = await server.HeartbeatAsync(updates?.Describe(request) ?? request, ct);
+        _desired = response;
+        _pollInterval = TimeSpan.FromSeconds(Math.Max(5, response.PollIntervalSeconds));
     }
 
     private async Task RunJobAsync(AgentJobDto job, CancellationToken stoppingToken)

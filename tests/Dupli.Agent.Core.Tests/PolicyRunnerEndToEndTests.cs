@@ -1,5 +1,6 @@
 using Amazon.Runtime;
 using Amazon.S3;
+using Dapper;
 using Dupli.Agent.Core.Backup;
 using Dupli.Agent.Core.Errors;
 using Dupli.Agent.Core.Postgres;
@@ -69,13 +70,12 @@ public sealed class PolicyRunnerEndToEndTests(ResticFixture restic) : IAsyncLife
                      "CREATE DATABASE app_one", "CREATE DATABASE app_two", "CREATE DATABASE skipped",
                      "CREATE ROLE app_user LOGIN",
                  })
-            await new NpgsqlCommand(sql, conn).ExecuteNonQueryAsync();
+            await conn.ExecuteAsync(sql);
 
         var appOne = new NpgsqlConnectionStringBuilder(_pg.GetConnectionString()) { Database = "app_one" };
         await using var c1 = new NpgsqlConnection(appOne.ConnectionString);
         await c1.OpenAsync();
-        await new NpgsqlCommand("CREATE TABLE items(id int primary key, name text); INSERT INTO items VALUES (1,'alpha'),(2,'beta')", c1)
-            .ExecuteNonQueryAsync();
+        await c1.ExecuteAsync("CREATE TABLE items(id int primary key, name text); INSERT INTO items VALUES (1,'alpha'),(2,'beta')");
     }
 
     [SkippableFact]
@@ -157,7 +157,7 @@ public sealed class PolicyRunnerEndToEndTests(ResticFixture restic) : IAsyncLife
         await using (var c = new NpgsqlConnection(copy.ConnectionString))
         {
             await c.OpenAsync();
-            Assert.Equal(2L, await new NpgsqlCommand("SELECT count(*) FROM items", c).ExecuteScalarAsync());
+            Assert.Equal(2L, await c.ExecuteScalarAsync<long>("SELECT count(*) FROM items"));
         }
         var exists = await Assert.ThrowsAsync<BackupException>(() =>
             restorer.RestoreAsync(pgSource, PgPassword, dumpFile, "app_one", default));

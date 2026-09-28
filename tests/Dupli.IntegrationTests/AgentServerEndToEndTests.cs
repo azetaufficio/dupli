@@ -151,6 +151,8 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
         Assert.Contains(snapshots, s => s.Id == snapshotId);
         Assert.Equal(LedgerState.Reported, ledger.GetState(job.Id.ToString()));
 
+        // Heartbeat runs on its own loop in production; drive it explicitly to observe its effect on the server.
+        await loop.HeartbeatAsync(CancellationToken.None);
         var status = await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{agent.Id}"));
         Assert.True(status.Online);
         Assert.NotNull(status.LastBackupAt);
@@ -219,6 +221,8 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
 
         var files = new VersionFiles(paths);
         var (loop, _, _) = CreateAgent(paths, config, secrets, withUpdates: true);
+        // The desired version comes from the heartbeat response; RunOnceAsync applies it once idle.
+        await loop.HeartbeatAsync(CancellationToken.None);
         await loop.RunOnceAsync(CancellationToken.None);
 
         // Downloaded through the server mirror, verified, staged; the process hands over to the Launcher.
@@ -241,6 +245,7 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
             FailedVersions = [newVersion],
         });
         var (restarted, _, _) = CreateAgent(paths, config, secrets, withUpdates: true);
+        await restarted.HeartbeatAsync(CancellationToken.None);
         await restarted.RunOnceAsync(CancellationToken.None);
 
         Assert.Equal(1, _restarter.UpdateExits);

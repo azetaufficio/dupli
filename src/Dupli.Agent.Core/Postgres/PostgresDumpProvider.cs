@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Dapper;
 using Dupli.Agent.Core.Backup;
 using Dupli.Agent.Core.Errors;
 using Dupli.Agent.Core.Processes;
@@ -85,17 +86,14 @@ public sealed partial class PostgresDumpProvider(
         await using var conn = await PostgresConnection.OpenAsync(source, password, "postgres", ct);
         try
         {
-            await using var versionCmd = new NpgsqlCommand("SHOW server_version_num", conn);
-            var versionNum = int.Parse((string)(await versionCmd.ExecuteScalarAsync(ct))!);
+            var versionNum = int.Parse((await conn.ExecuteScalarAsync<string>(
+                new CommandDefinition("SHOW server_version_num", cancellationToken: ct)))!);
 
-            await using var dbCmd = new NpgsqlCommand(
-                "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname", conn);
-            var dbs = new List<string>();
-            await using (var reader = await dbCmd.ExecuteReaderAsync(ct))
-                while (await reader.ReadAsync(ct))
-                    dbs.Add(reader.GetString(0));
+            var dbs = await conn.QueryAsync<string>(new CommandDefinition(
+                "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname",
+                cancellationToken: ct));
 
-            return (versionNum / 10000, SelectDatabases(source, dbs));
+            return (versionNum / 10000, SelectDatabases(source, dbs.AsList()));
         }
         catch (NpgsqlException ex)
         {

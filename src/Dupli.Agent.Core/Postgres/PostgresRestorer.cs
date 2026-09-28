@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Dapper;
 using Dupli.Agent.Core.Errors;
 using Dupli.Agent.Core.Processes;
 using Dupli.Contracts.Policies;
@@ -66,14 +67,13 @@ public sealed partial class PostgresRestorer(
         await using var conn = await PostgresConnection.OpenAsync(source, password, "postgres", ct);
         try
         {
-            await using var exists = new NpgsqlCommand("SELECT 1 FROM pg_database WHERE datname = @name", conn);
-            exists.Parameters.AddWithValue("name", name);
-            if (await exists.ExecuteScalarAsync(ct) is not null)
+            var exists = await conn.ExecuteScalarAsync<int?>(new CommandDefinition(
+                "SELECT 1 FROM pg_database WHERE datname = @name", new { name }, cancellationToken: ct));
+            if (exists is not null)
                 throw BackupException.Permanent($"Database '{name}' already exists: a restore never writes into an existing database");
 
             // The name is validated above; identifiers cannot be bound as parameters.
-            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", conn);
-            await create.ExecuteNonQueryAsync(ct);
+            await conn.ExecuteAsync(new CommandDefinition($"CREATE DATABASE \"{name}\"", cancellationToken: ct));
         }
         catch (NpgsqlException ex)
         {

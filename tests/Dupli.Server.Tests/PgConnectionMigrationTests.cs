@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dapper;
 using DbUp;
 using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Tests.Infrastructure;
@@ -40,8 +41,7 @@ public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
         await using (var conn = new NpgsqlConnection(connectionString))
         {
             await conn.OpenAsync();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            const string sql = """
                 INSERT INTO storage_target (id, name, endpoint, bucket, created_at)
                 VALUES (@storageTargetId, 'rustfs', 'http://localhost:9000', 'backups', now());
 
@@ -66,12 +66,7 @@ public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
                 VALUES (gen_random_uuid(), @policyId, 'pg3', 'PostgreSql',
                     '{"type":"postgres","sourceId":"pg3","username":"postgres","passwordSecret":"pg-main","databaseSelection":"AllExcept","excludeDatabases":[],"includeDatabases":[],"includeGlobals":true}'::jsonb);
                 """;
-            cmd.Parameters.AddWithValue("storageTargetId", storageTargetId);
-            cmd.Parameters.AddWithValue("agentId", agentId);
-            cmd.Parameters.AddWithValue("policyId", policyId);
-            cmd.Parameters.AddWithValue("sourceMainId", sourceMainId);
-            cmd.Parameters.AddWithValue("sourceOtherSecretId", sourceOtherSecretId);
-            await cmd.ExecuteNonQueryAsync();
+            await conn.ExecuteAsync(sql, new { storageTargetId, agentId, policyId, sourceMainId, sourceOtherSecretId });
         }
 
         // Applies whatever is not yet in the DbUp journal: 0005 only.
@@ -80,15 +75,9 @@ public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
         await using var verify = new NpgsqlConnection(connectionString);
         await verify.OpenAsync();
 
-        List<(string Name, string Secret)> connections = [];
-        await using (var cmd = verify.CreateCommand())
-        {
-            cmd.CommandText = "SELECT name, password_secret FROM pg_connection WHERE agent_id = @agentId ORDER BY name";
-            cmd.Parameters.AddWithValue("agentId", agentId);
-            await using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                connections.Add((reader.GetString(0), reader.GetString(1)));
-        }
+        var connections = (await verify.QueryAsync<(string Name, string Secret)>(
+            "SELECT name, password_secret FROM pg_connection WHERE agent_id = @agentId ORDER BY name",
+            new { agentId })).ToList();
 
         // pg1 and pg3 share host/port/username/passwordSecret/binDirectory (pg3's missing host/port default to
         // the same values): one connection. pg2 differs only by secret: a second, disambiguated connection.
@@ -96,13 +85,8 @@ public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
         Assert.Equal(("postgres@localhost:5432", "pg-main"), connections[0]);
         Assert.Equal(("postgres@localhost:5432-2", "pg-other"), connections[1]);
 
-        async Task<string> SpecOf(Guid sourceId)
-        {
-            await using var cmd = verify.CreateCommand();
-            cmd.CommandText = "SELECT spec::text FROM backup_source WHERE id = @id";
-            cmd.Parameters.AddWithValue("id", sourceId);
-            return (string)(await cmd.ExecuteScalarAsync())!;
-        }
+        async Task<string> SpecOf(Guid id) =>
+            (await verify.ExecuteScalarAsync<string?>("SELECT spec::text FROM backup_source WHERE id = @id", new { id }))!;
 
         var specMain = await SpecOf(sourceMainId);
         Assert.DoesNotContain("\"host\"", specMain);
