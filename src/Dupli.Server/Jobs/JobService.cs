@@ -4,6 +4,7 @@ using Dupli.Contracts.Jobs;
 using Dupli.Contracts.Policies;
 using Dupli.Server.Api;
 using Dupli.Server.Configuration;
+using Dupli.Server.Domain.Agents;
 using Dupli.Server.Domain.Jobs;
 using Dupli.Server.Domain.Policies;
 using Dupli.Server.Infrastructure.Database;
@@ -74,6 +75,10 @@ public sealed class JobService(
         Guid agentId, Guid? policyId, JobType type, JobTrigger trigger, DateTimeOffset scheduledAt,
         JobPayloadDto payload, CancellationToken ct, TimeSpan? expiry = null)
     {
+        // An archived agent is retired for good: a job would only sit there until it expires.
+        if (await db.Agents.AnyAsync(a => a.Id == agentId && a.Status == AgentStatus.Archived, ct))
+            throw ApiException.Conflict("The agent is archived: no job can run on it");
+
         var pending = await db.Jobs.AnyAsync(j =>
             j.AgentId == agentId && j.PolicyId == policyId && j.Type == type &&
             (j.State == JobState.Pending || j.State == JobState.Assigned), ct);

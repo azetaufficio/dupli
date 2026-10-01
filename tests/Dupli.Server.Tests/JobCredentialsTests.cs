@@ -3,6 +3,7 @@ using Dupli.Contracts.Jobs;
 using Dupli.Contracts.Policies;
 using Dupli.Server.Api;
 using Dupli.Server.Domain.Jobs;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Jobs;
 using Dupli.Server.Tests.Infrastructure;
@@ -22,15 +23,19 @@ public sealed class JobCredentialsTests(PostgresFixture postgres) : IAsyncLifeti
     public Task InitializeAsync() => Task.CompletedTask;
     public Task DisposeAsync() => _server.DisposeAsync().AsTask();
 
-    private async Task<PgConnectionDto> CreateConnectionAsync(Guid agentId, string? password, string name = "postgres@localhost:5432") =>
-        await (await _server.Admin().PostJsonAsync($"/api/admin/agents/{agentId}/connections", new PgConnectionRequest
+    /// <summary>A connection using a new postgres secret holding <paramref name="password"/>, or none when it is null.</summary>
+    private async Task<PgConnectionDto> CreateConnectionAsync(Guid agentId, string? password, string name = "postgres@localhost:5432")
+    {
+        var secret = password is null ? null : await _server.CreateSecretAsync($"pg {Guid.NewGuid():N}", SecretType.Postgres, value: password);
+        return await (await _server.Admin().PostJsonAsync($"/api/admin/agents/{agentId}/connections", new PgConnectionRequest
         {
             Name = name,
             Host = "localhost",
             Port = 5432,
             Username = "postgres",
-            Password = password,
+            PasswordSecretId = secret?.Id,
         })).ReadAsync<PgConnectionDto>();
+    }
 
     /// <summary>Assigns the (only) pending job to the agent and moves it to Running.</summary>
     private static async Task<string> ToRunningAsync(EnrolledAgent agent)
@@ -65,7 +70,7 @@ public sealed class JobCredentialsTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.Equal("AK-vm-backup", credentials.Repository.AccessKeyId);
         Assert.Equal("SK-vm-backup", credentials.Repository.SecretAccessKey);
         Assert.Equal("s3kr3t-pg", Assert.Single(credentials.Postgres).Value);
-        Assert.Equal(connection.PasswordSecret, Assert.Single(credentials.Postgres).Key);
+        Assert.Equal(connection.PasswordSecretId!.Value.ToString(), Assert.Single(credentials.Postgres).Key);
     }
 
     [Fact]
@@ -128,7 +133,7 @@ public sealed class JobCredentialsTests(PostgresFixture postgres) : IAsyncLifeti
             TargetDirectory = @"C:\Restore",
             Postgres = new PostgresRestoreDto
             {
-                Source = new PostgresSourceDto { SourceId = "pg", Username = "postgres", PasswordSecret = connection.PasswordSecret },
+                Source = new PostgresSourceDto { SourceId = "pg", Username = "postgres", PasswordSecret = connection.PasswordSecretId!.Value.ToString() },
                 Database = "app",
                 NewDatabase = "app_copy",
             },
@@ -140,6 +145,48 @@ public sealed class JobCredentialsTests(PostgresFixture postgres) : IAsyncLifeti
 
         Assert.Equal("restore-pw", Assert.Single(credentials.Postgres).Value);
         Assert.Equal("repo-password-vm-restore", credentials.Repository.Password);
+    }
+
+    [Fact]
+    public async Task Agents_sharing_an_s3_secret_get_its_current_value_after_a_rotation()
+    {
+        var shared = await _server.CreateSecretAsync("Shared S3", SecretType.S3, "AK-shared", "SK-v1");
+        var first = await _server.CreateAgentAsync("vm-first", shared.Id);
+        var second = await _server.CreateAgentAsync("vm-second", shared.Id);
+        var firstAgent = await _server.EnrollExistingAsync(first.Id, "vm-first", "machine-first");
+        var secondAgent = await _server.EnrollExistingAsync(second.Id, "vm-second", "machine-second");
+
+        var rotated = await _server.Admin().PutJsonAsync($"/api/admin/secrets/{shared.Id}",
+            new UpdateSecretRequest { Name = "Shared S3", Value = "SK-v2", SkipVerification = true });
+        Assert.Equal(HttpStatusCode.OK, rotated.StatusCode);
+
+        foreach (var agent in new[] { firstAgent, secondAgent })
+        {
+            await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.AgentId}/jobs", new RunSystemJobRequest(JobType.RepositoryCheck));
+            var credentials = await (await CredentialsAsync(agent, await ToRunningAsync(agent))).ReadAsync<JobCredentialsResponse>();
+            Assert.Equal("AK-shared", credentials.Repository.AccessKeyId);
+            Assert.Equal("SK-v2", credentials.Repository.SecretAccessKey);
+        }
+    }
+
+    [Fact]
+    public async Task A_rotated_postgres_secret_is_what_the_next_job_gets()
+    {
+        var agent = await _server.EnrollAsync("vm-pgrotate");
+        var connection = await CreateConnectionAsync(agent.AgentId, "pg-v1");
+        await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.AgentId}/policies", new PolicyRequest
+        {
+            Name = "nightly", Cron = "0 2 * * *",
+            Sources = [new PolicyPostgresSourceDto { SourceId = "pg", ConnectionId = connection.Id }],
+        });
+        var policy = Assert.Single(await (await _server.Admin().GetAsync($"/api/admin/agents/{agent.AgentId}/policies")).ReadAsync<List<PolicyDto>>());
+        await _server.Admin().PutJsonAsync($"/api/admin/secrets/{connection.PasswordSecretId}",
+            new UpdateSecretRequest { Name = connection.PasswordSecretName!, Value = "pg-v2" });
+        await _server.Admin().PostAsync($"/api/admin/policies/{policy.Id}/run", null);
+
+        var credentials = await (await CredentialsAsync(agent, await ToRunningAsync(agent))).ReadAsync<JobCredentialsResponse>();
+
+        Assert.Equal("pg-v2", Assert.Single(credentials.Postgres).Value);
     }
 
     [Fact]

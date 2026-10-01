@@ -77,8 +77,14 @@ public sealed record RestoreJobPayload : JobPayloadDto
 
     public PostgresRestoreDto? Postgres { get; init; }
 
-    /// <summary>The agent's policies: the target may not overlap any of their paths.</summary>
+    /// <summary>The agent's policies: the target may not overlap any of their paths. Those of the agent that runs
+    /// the restore, which may not be the one that owns the repository (<see cref="SourceAgentId"/>).</summary>
     public IReadOnlyList<PolicySpecDto> Policies { get; init; } = [];
+
+    /// <summary>Cross-agent restore (disaster recovery): the agent whose repository holds <see cref="SnapshotId"/>.
+    /// Null, or equal to the job's own agent, means its own repository. The server then hands the executing agent
+    /// the source's repository credentials and <see cref="JobRepositoryCredentialsDto.Location"/> with the job's credentials.</summary>
+    public Guid? SourceAgentId { get; init; }
 }
 
 /// <summary>After the files restore, create <see cref="NewDatabase"/> and <c>pg_restore</c> the dump of <see cref="Database"/> into it.</summary>
@@ -160,8 +166,8 @@ public sealed class JobCredentialsResponse
 {
     public required JobRepositoryCredentialsDto Repository { get; init; }
 
-    /// <summary>PostgreSQL passwords keyed by <c>PasswordSecret</c> name. A source whose secret is not set on
-    /// the server is simply omitted: only that source fails, like today.</summary>
+    /// <summary>PostgreSQL passwords keyed by <c>PasswordSecret</c> (the vault secret id). A source whose
+    /// secret is not set on the server is simply omitted: only that source fails, like today.</summary>
     public IReadOnlyDictionary<string, string> Postgres { get; init; } = new Dictionary<string, string>();
 
     public override string ToString() => "JobCredentialsResponse";
@@ -175,5 +181,18 @@ public sealed class JobRepositoryCredentialsDto
     public required string SecretAccessKey { get; init; }
     public string? SessionToken { get; init; }
 
+    /// <summary>Where the repository is, when it is not the agent's own (cross-agent restore). Null: use the
+    /// repository from the local configuration.</summary>
+    public RepositoryLocationDto? Location { get; init; }
+
     public override string ToString() => "JobRepositoryCredentialsDto";
+}
+
+/// <summary>S3 location of a restic repository other than the agent's own.</summary>
+public sealed record RepositoryLocationDto
+{
+    public required string Endpoint { get; init; }
+    public required string Bucket { get; init; }
+    public string? Prefix { get; init; }
+    public string? Region { get; init; }
 }

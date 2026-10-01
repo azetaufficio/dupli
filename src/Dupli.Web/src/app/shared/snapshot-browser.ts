@@ -5,7 +5,14 @@ import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { problemMessage, SILENT_ERRORS } from '../core/http-errors.interceptor';
-import { Job, PgConnection, Snapshot, SnapshotNode } from '../core/models';
+import {
+  Agent,
+  Job,
+  PgConnection,
+  RESTORE_LOCATION_CAPABILITY,
+  Snapshot,
+  SnapshotNode,
+} from '../core/models';
 import { ToastService } from '../core/toast.service';
 import { ConfirmService } from './confirm';
 import { BytesPipe, DateTimePipe } from './format';
@@ -216,6 +223,34 @@ export function toResticTreePath(rawPath: string): string {
           }
         </p>
         <label class="field">
+          {{ 'snapshotBrowser.form.targetAgent' | transloco }}
+          <select
+            name="targetAgent"
+            [ngModel]="targetAgentId()"
+            (ngModelChange)="selectTargetAgent($event)"
+            [disabled]="targetOptions().length === 0"
+          >
+            @for (o of targetOptions(); track o.agent.id) {
+              <option [value]="o.agent.id" [disabled]="!o.supported">
+                {{ o.agent.name }}
+                @if (!o.supported) {
+                  — {{ 'snapshotBrowser.form.targetAgentOutdated' | transloco }}
+                }
+              </option>
+            }
+          </select>
+          @if (targetOptions().length === 0) {
+            <span class="hint">{{ 'snapshotBrowser.form.noTargetAgent' | transloco }}</span>
+          } @else if (crossAgent()) {
+            <span class="hint">{{
+              'snapshotBrowser.form.crossAgentHint'
+                | transloco: { source: sourceName(), target: targetName() }
+            }}</span>
+          } @else if (auth.isOwner()) {
+            <span class="hint">{{ 'snapshotBrowser.form.sameAgentHint' | transloco }}</span>
+          }
+        </label>
+        <label class="field">
           {{ 'snapshotBrowser.form.targetDirectory' | transloco }}
           <input
             name="target"
@@ -266,7 +301,7 @@ export function toResticTreePath(rawPath: string): string {
             type="button"
             class="btn primary"
             (click)="restore(s)"
-            [disabled]="submitting() || !databaseConfirmed()"
+            [disabled]="submitting() || !targetAgentId() || !databaseConfirmed()"
           >
             {{ 'snapshotBrowser.restore' | transloco }}
           </button>
@@ -329,8 +364,39 @@ export class SnapshotBrowser {
   protected newDatabaseConfirm = '';
   protected targetConnectionId = '';
 
+  /** The agent that runs the restore: this one, or (Owner) another Active agent, e.g. when this VM is gone. */
+  protected readonly targetAgentId = signal('');
+
+  private readonly agentsResource = httpResource<Agent[]>(() => '/api/admin/agents');
+
+  /** Candidates for the restore: this agent when Active; other Active agents only for an Owner. An agent that
+   * predates cross-agent restore is listed but not selectable (it would open its own repository). */
+  protected readonly targetOptions = computed(() => {
+    const own = this.agentId();
+    return (this.agentsResource.value() ?? [])
+      .filter((a) => a.status === 'Active' && (a.id === own || this.auth.isOwner()))
+      .map((a) => ({
+        agent: a,
+        supported: a.id === own || a.capabilities.includes(RESTORE_LOCATION_CAPABILITY),
+      }))
+      .sort((a, b) => Number(b.agent.id === own) - Number(a.agent.id === own));
+  });
+
+  protected readonly crossAgent = computed(
+    () => !!this.targetAgentId() && this.targetAgentId() !== this.agentId(),
+  );
+  protected readonly sourceName = computed(
+    () => this.agentsResource.value()?.find((a) => a.id === this.agentId())?.name ?? this.agentId(),
+  );
+  protected readonly targetName = computed(
+    () =>
+      this.agentsResource.value()?.find((a) => a.id === this.targetAgentId())?.name ??
+      this.targetAgentId(),
+  );
+
+  // Connections of the agent that restores: a cross-agent restore loads the dump through the target's.
   private readonly connectionsResource = httpResource<PgConnection[]>(
-    () => `/api/admin/agents/${this.agentId()}/connections`,
+    () => `/api/admin/agents/${this.targetAgentId() || this.agentId()}/connections`,
   );
   protected readonly connections = computed(() => this.connectionsResource.value() ?? []);
 
@@ -392,8 +458,21 @@ export class SnapshotBrowser {
     this.newDatabase = '';
     this.newDatabaseConfirm = '';
     this.targetConnectionId = s.connectionId ?? '';
+    this.targetAgentId.set(this.defaultTarget());
     // Start at the backed-up folder: the levels above it hold nothing else.
     this.browse(s.type === 'dir' && s.paths.length === 1 ? toResticTreePath(s.paths[0]) : '/');
+  }
+
+  /** This agent when it can restore; otherwise the first other agent that can (disaster recovery). */
+  private defaultTarget(): string {
+    const options = this.targetOptions().filter((o) => o.supported);
+    return (options.find((o) => o.agent.id === this.agentId()) ?? options[0])?.agent.id ?? '';
+  }
+
+  protected selectTargetAgent(id: string): void {
+    this.targetAgentId.set(id);
+    // The snapshot's own connection only exists on the agent that took the backup.
+    this.targetConnectionId = id === this.agentId() ? (this.selected()?.connectionId ?? '') : '';
   }
 
   protected connectionName(id: string): string {
@@ -479,11 +558,19 @@ export class SnapshotBrowser {
           });
     const where = this.targetDirectory.trim() || 'C:\\DupliRestore\\<job id>';
     const message =
-      this.transloco.translate('snapshotBrowser.confirmRestore.message', {
-        what,
-        shortId: s.shortId,
-        where,
-      }) +
+      (this.crossAgent()
+        ? this.transloco.translate('snapshotBrowser.confirmRestore.messageCross', {
+            what,
+            shortId: s.shortId,
+            where,
+            source: this.sourceName(),
+            target: this.targetName(),
+          })
+        : this.transloco.translate('snapshotBrowser.confirmRestore.message', {
+            what,
+            shortId: s.shortId,
+            where,
+          })) +
       (newDatabase
         ? this.transloco.translate('snapshotBrowser.confirmRestore.andDatabase', { newDatabase })
         : '');
@@ -502,6 +589,7 @@ export class SnapshotBrowser {
         targetDirectory: this.targetDirectory.trim() || null,
         newDatabase,
         connectionId: newDatabase ? this.targetConnectionId : null,
+        targetAgentId: this.crossAgent() ? this.targetAgentId() : null,
       })
       .subscribe({
         next: (job) => {

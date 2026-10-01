@@ -8,6 +8,7 @@ import {
   CreateAgentRequest,
   CreateReleaseRequest,
   CreateRestoreRequest,
+  CreateSecretRequest,
   CreateStorageTargetRequest,
   CronPreview,
   Dashboard,
@@ -31,6 +32,8 @@ import {
   Release,
   ReleaseProduct,
   Run,
+  Secret,
+  SecretUsage,
   Snapshot,
   SnapshotNode,
   StorageTarget,
@@ -38,6 +41,7 @@ import {
   UnreadCount,
   UpdateAgentSettingsRequest,
   UpdateAgentStorageCredentialsRequest,
+  UpdateSecretRequest,
 } from './models';
 
 type Query = Record<string, string | number | boolean | null | undefined>;
@@ -103,6 +107,11 @@ export class ApiService {
 
   enableAgent(agentId: string): Observable<void> {
     return this.http.post<void>(`${this.base}/agents/${agentId}/enable`, null);
+  }
+
+  /** Owner only: retires the agent (secret revoked, jobs cancelled); its repository stays readable. */
+  archiveAgent(agentId: string): Observable<void> {
+    return this.http.post<void>(`${this.base}/agents/${agentId}/archive`, null);
   }
 
   deleteAgent(agentId: string): Observable<void> {
@@ -250,6 +259,30 @@ export class ApiService {
 
   makeReleaseCurrent(id: string): Observable<void> {
     return this.http.post<void>(`${this.base}/releases/${id}/make-current`, null);
+  }
+
+  secrets(): Observable<Secret[]> {
+    return this.http.get<Secret[]>(`${this.base}/secrets`);
+  }
+
+  secretUsage(id: string): Observable<SecretUsage> {
+    return this.http.get<SecretUsage>(`${this.base}/secrets/${id}/usage`);
+  }
+
+  createSecret(request: CreateSecretRequest, context?: HttpContext): Observable<Secret> {
+    return this.http.post<Secret>(`${this.base}/secrets`, request, { context });
+  }
+
+  updateSecret(
+    id: string,
+    request: UpdateSecretRequest,
+    context?: HttpContext,
+  ): Observable<Secret> {
+    return this.http.put<Secret>(`${this.base}/secrets/${id}`, request, { context });
+  }
+
+  deleteSecret(id: string, context?: HttpContext): Observable<void> {
+    return this.http.delete<void>(`${this.base}/secrets/${id}`, { context });
   }
 
   connections(agentId: string): Observable<PgConnection[]> {

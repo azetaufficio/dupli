@@ -12,6 +12,7 @@ using Dupli.Server.Domain.Agents;
 using Dupli.Server.Domain.Jobs;
 using Dupli.Server.Domain.Monitoring;
 using Dupli.Server.Domain.Policies;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Domain.Tools;
 using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Infrastructure.Security;
@@ -71,6 +72,7 @@ public static class AdminApi
         operate.MapPost("/agents/{id:guid}/policies/run", RunAllPoliciesAsync);
         operate.MapPut("/agents/{id:guid}/update-settings", UpdateAgentSettingsAsync);
         own.MapPut("/agents/{id:guid}/storage-credentials", UpdateAgentStorageCredentialsAsync);
+        own.MapPost("/agents/{id:guid}/archive", ArchiveAgentAsync);
         own.MapDelete("/agents/{id:guid}", DeleteAgentAsync);
 
         admin.MapGet("/policies", async (DupliDbContext db, CancellationToken ct) =>
@@ -103,6 +105,7 @@ public static class AdminApi
 
         admin.MapRestoreApi();
         admin.MapConnectionsApi();
+        admin.MapSecretsApi();
         app.MapUsersApi();
         app.MapNotificationsApi();
     }
@@ -130,7 +133,7 @@ public static class AdminApi
         DupliDbContext db, IOptions<DupliServerOptions> options, TimeProvider time, DesiredVersionResolver resolver, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var agents = await db.Agents.AsNoTracking().OrderBy(a => a.Name).ToListAsync(ct);
+        var agents = await db.Agents.AsNoTracking().Include(a => a.S3Secret).OrderBy(a => a.Name).ToListAsync(ct);
         var desired = await resolver.ResolveManyAsync(agents, ct); // one releases query for the whole list
         return agents.Select(a => ToDto(a, now, options.Value.Agents.OfflineAfter, desired[a.Id]));
     }
@@ -138,7 +141,7 @@ public static class AdminApi
     private static async Task<AgentDto> GetAgentAsync(
         Guid id, DupliDbContext db, IOptions<DupliServerOptions> options, TimeProvider time, DesiredVersionResolver resolver, CancellationToken ct)
     {
-        var agent = await db.Agents.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, ct) ?? throw ApiException.NotFound("Agent");
+        var agent = await db.Agents.AsNoTracking().Include(a => a.S3Secret).SingleOrDefaultAsync(a => a.Id == id, ct) ?? throw ApiException.NotFound("Agent");
         var desired = await resolver.ResolveAsync(agent, ct);
         return ToDto(agent, time.GetUtcNow(), options.Value.Agents.OfflineAfter, desired);
     }
@@ -167,27 +170,21 @@ public static class AdminApi
     }
 
     /// <summary>
-    /// Same "desired state via heartbeat" pattern as an agent/restic update: the agent applies the new key on its
-    /// next heartbeat and reports back the version it applied. The secret never appears in the response.
+    /// Points the agent at another S3 secret of the vault. The agent picks the new key up with its next job's
+    /// credentials, so there is nothing to apply on its side. The secret value never appears in the response.
     /// </summary>
     private static async Task<IResult> UpdateAgentStorageCredentialsAsync(
-        Guid id, UpdateAgentStorageCredentialsRequest request, DupliDbContext db, SecretProtector protector,
-        RepositoryBrowser browser, ClaimsPrincipal actor, TimeProvider time, CancellationToken ct)
+        Guid id, UpdateAgentStorageCredentialsRequest request, DupliDbContext db, RepositoryBrowser browser,
+        SecretProtector protector, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.AccessKeyId) || string.IsNullOrWhiteSpace(request.SecretAccessKey))
-            throw ApiException.BadRequest("accessKeyId and secretAccessKey are required");
-
         var agent = await db.Agents.Include(a => a.StorageTarget).SingleOrDefaultAsync(a => a.Id == id, ct) ?? throw ApiException.NotFound("Agent");
-        var accessKeyId = request.AccessKeyId.Trim();
+        var secret = await db.Secrets.SingleOrDefaultAsync(s => s.Id == request.S3SecretId && s.Type == SecretType.S3, ct)
+            ?? throw ApiException.BadRequest("Unknown S3 secret");
 
         if (!request.SkipVerification)
-            await browser.VerifyCredentialsAsync(agent, accessKeyId, request.SecretAccessKey, ct);
+            await browser.VerifyCredentialsAsync(agent, secret.AccessKeyId!, protector.Unprotect(secret.ValueProtected), ct);
 
-        agent.S3AccessKeyId = accessKeyId;
-        agent.S3SecretKeyProtected = protector.Protect(request.SecretAccessKey);
-        agent.S3CredentialsVersion++;
-        agent.S3CredentialsUpdatedAt = time.GetUtcNow();
-        agent.S3CredentialsUpdatedBy = OperatorAuth.Actor(actor);
+        agent.S3SecretId = secret.Id;
         await db.SaveChangesAsync(ct);
         browser.Invalidate(id); // the cached snapshot list was built with the old key
         return Results.NoContent();
@@ -197,11 +194,12 @@ public static class AdminApi
         CreateAgentRequest request, DupliDbContext db, SecretProtector protector,
         IOptions<DupliServerOptions> options, TimeProvider time, DesiredVersionResolver resolver, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.StoragePrefix)
-            || string.IsNullOrWhiteSpace(request.S3AccessKeyId) || string.IsNullOrWhiteSpace(request.S3SecretAccessKey))
-            throw ApiException.BadRequest("Name, storage prefix and S3 credentials are required");
+        if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.StoragePrefix))
+            throw ApiException.BadRequest("Name and storage prefix are required");
         if (!await db.StorageTargets.AnyAsync(s => s.Id == request.StorageTargetId, ct))
             throw ApiException.BadRequest("Unknown storage target");
+        var s3Secret = await db.Secrets.SingleOrDefaultAsync(s => s.Id == request.S3SecretId && s.Type == SecretType.S3, ct)
+            ?? throw ApiException.BadRequest("Unknown S3 secret");
 
         var agent = new Agent
         {
@@ -209,8 +207,8 @@ public static class AdminApi
             Name = request.Name.Trim(),
             StorageTargetId = request.StorageTargetId,
             StoragePrefix = request.StoragePrefix.Trim('/'),
-            S3AccessKeyId = request.S3AccessKeyId.Trim(),
-            S3SecretKeyProtected = protector.Protect(request.S3SecretAccessKey),
+            S3SecretId = s3Secret.Id,
+            S3Secret = s3Secret,
             RepositoryPasswordProtected = protector.Protect(
                 string.IsNullOrEmpty(request.RepositoryPassword) ? SecretHashing.NewSecret() : request.RepositoryPassword),
             CreatedAt = time.GetUtcNow(),
@@ -237,12 +235,49 @@ public static class AdminApi
         return Results.NoContent();
     }
 
-    /// <summary>Disabled → Pending: the agent must enroll again (new token), its secret having been revoked.</summary>
+    /// <summary>Owner only. Active/Disabled → Archived: the agent is retired but its repository stays readable (snapshot
+    /// browse, source of a cross-agent restore). Its secret is revoked, its not-yet-running jobs are cancelled, and
+    /// the scheduler and the alert evaluator only look at Active agents, so nothing new is created for it. A running
+    /// job is not interrupted: the archive is refused until it ends.</summary>
+    private static async Task<IResult> ArchiveAgentAsync(
+        Guid id, HttpContext http, DupliDbContext db, TimeProvider time, ILoggerFactory loggers, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Same row lock AssignAsync takes: a poll cannot hand out a job while the agent is being archived.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM agent WHERE id = {id} FOR UPDATE", ct);
+        var agent = await db.Agents.SingleOrDefaultAsync(a => a.Id == id, ct) ?? throw ApiException.NotFound("Agent");
+        if (agent.Status is not (AgentStatus.Active or AgentStatus.Disabled))
+            throw ApiException.Conflict($"Agent is {agent.Status}: only an Active or Disabled agent can be archived");
+
+        var open = await db.Jobs
+            .Where(j => j.AgentId == id && (j.State == JobState.Pending || j.State == JobState.Assigned || j.State == JobState.Running))
+            .ToListAsync(ct);
+        if (open.Any(j => j.State == JobState.Running))
+            throw ApiException.Conflict("The agent has a running job: wait for it to end or cancel it first");
+
+        var now = time.GetUtcNow();
+        foreach (var job in open)
+        {
+            job.CancelRequested = true;
+            JobStateMachine.Transition(job, JobState.Cancelled, now, "Agent archived");
+        }
+        agent.Status = AgentStatus.Archived;
+        agent.SecretHash = null;
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        loggers.CreateLogger("Dupli.Server.Api.AdminApi").LogWarning(
+            "Agent {AgentId} ({AgentName}) archived by {Actor}: secret revoked, {Cancelled} job(s) cancelled",
+            agent.Id, agent.Name, OperatorAuth.Actor(http.User), open.Count);
+        return Results.NoContent();
+    }
+
+    /// <summary>Disabled or Archived → Pending: the agent must enroll again (new token), its secret having been revoked.</summary>
     private static async Task<IResult> EnableAsync(Guid id, DupliDbContext db, CancellationToken ct)
     {
         var agent = await db.Agents.FindAsync([id], ct) ?? throw ApiException.NotFound("Agent");
-        if (agent.Status != AgentStatus.Disabled)
-            throw ApiException.Conflict($"Agent is {agent.Status}, not Disabled");
+        if (agent.Status is not (AgentStatus.Disabled or AgentStatus.Archived))
+            throw ApiException.Conflict($"Agent is {agent.Status}, not Disabled or Archived");
         agent.Status = AgentStatus.Pending;
         await db.SaveChangesAsync(ct);
         return Results.NoContent();
@@ -444,7 +479,7 @@ public static class AdminApi
     {
         var now = time.GetUtcNow();
         var offlineAfter = options.Value.Agents.OfflineAfter;
-        var agentEntities = await db.Agents.AsNoTracking().OrderBy(a => a.Name).ToListAsync(ct);
+        var agentEntities = await db.Agents.AsNoTracking().Include(a => a.S3Secret).OrderBy(a => a.Name).ToListAsync(ct);
         var desiredByAgent = await resolver.ResolveManyAsync(agentEntities, ct);
         var agents = agentEntities.Select(a => ToDto(a, now, offlineAfter, desiredByAgent[a.Id])).ToList();
 
@@ -682,7 +717,7 @@ public static class AdminApi
         a.Platform, a.Channel, a.PinnedAgentVersion, a.PinnedResticVersion, a.LauncherManaged,
         desired.Agent?.Version, desired.Restic?.Version,
         a.LastUpdateVersion, a.LastUpdateOutcome, a.LastUpdateError, a.LastUpdateAt, a.ResticUpdateError,
-        a.S3AccessKeyId, a.S3CredentialsVersion, a.S3CredentialsAppliedVersion, a.S3CredentialsUpdatedAt);
+        a.S3SecretId, a.S3Secret!.Name, a.S3Secret.AccessKeyId!, a.Capabilities);
 
     private static ReleaseDto ToDto(SoftwareRelease r) =>
         new(r.Id, r.Product, r.Version, r.Platform, r.Channel, r.SourceUrl, r.Sha256, r.IsCurrent, r.CreatedAt);
@@ -703,22 +738,32 @@ public static class AdminApi
     /// <summary>Single-job endpoints: one extra round trip for the agent/policy name, not worth a caller-supplied dictionary.</summary>
     internal static async Task<JobDto> ToDtoAsync(Job j, DupliDbContext db, CancellationToken ct)
     {
-        var (agentNames, policyNames) = await LoadNamesAsync([j.AgentId], [j.PolicyId], db, ct);
+        var (agentNames, policyNames) = await LoadNamesAsync([j.AgentId, .. SourceAgentOf(j) is { } source ? (Guid[])[source] : []], [j.PolicyId], db, ct);
         return ToDto(j, agentNames, policyNames);
     }
 
     private static async Task<IReadOnlyList<JobDto>> ToDtosAsync(IReadOnlyList<Job> jobs, DupliDbContext db, CancellationToken ct)
     {
-        var (agentNames, policyNames) = await LoadNamesAsync(jobs.Select(j => j.AgentId), jobs.Select(j => j.PolicyId), db, ct);
+        var (agentNames, policyNames) = await LoadNamesAsync(
+            jobs.Select(j => j.AgentId).Concat(jobs.Select(SourceAgentOf).OfType<Guid>()), jobs.Select(j => j.PolicyId), db, ct);
         return jobs.Select(j => ToDto(j, agentNames, policyNames)).ToList();
     }
+
+    /// <summary>The agent whose repository a cross-agent restore reads from; null for every other job.</summary>
+    private static Guid? SourceAgentOf(Job j) =>
+        j.Type == JobType.Restore
+        && JsonSerializer.Deserialize<JobPayloadDto>(j.Payload, DupliJson.Options) is RestoreJobPayload { SourceAgentId: { } source }
+        && source != j.AgentId
+            ? source
+            : null;
 
     private static JobDto ToDto(Job j, IReadOnlyDictionary<Guid, string> agentNames, IReadOnlyDictionary<Guid, string> policyNames) => new(
         j.Id, j.AgentId, agentNames.GetValueOrDefault(j.AgentId, j.AgentId.ToString()),
         j.PolicyId, j.PolicyId is { } pid ? policyNames.GetValueOrDefault(pid) : null,
         j.Type, j.Trigger, j.State, j.CreatedAt, j.ScheduledAt, j.ExpiresAt,
         j.StartedAt, j.CompletedAt, j.CancelRequested, j.Error,
-        j.ResultItems is null ? [] : JsonSerializer.Deserialize<List<JobItemResultDto>>(j.ResultItems, DupliJson.Options) ?? []);
+        j.ResultItems is null ? [] : JsonSerializer.Deserialize<List<JobItemResultDto>>(j.ResultItems, DupliJson.Options) ?? [],
+        SourceAgentOf(j), SourceAgentOf(j) is { } sourceId ? agentNames.GetValueOrDefault(sourceId) : null);
 
     private static RunDto ToDto(BackupRun r, IReadOnlyDictionary<Guid, string> agentNames, IReadOnlyDictionary<Guid, string> policyNames) => new(
         r.Id, r.JobId, r.PolicyId, policyNames.GetValueOrDefault(r.PolicyId), r.AgentId, agentNames.GetValueOrDefault(r.AgentId, r.AgentId.ToString()),

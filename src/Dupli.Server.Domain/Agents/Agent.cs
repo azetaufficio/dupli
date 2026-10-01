@@ -1,3 +1,5 @@
+using Dupli.Server.Domain.Secrets;
+
 namespace Dupli.Server.Domain.Agents;
 
 public enum AgentStatus
@@ -6,6 +8,10 @@ public enum AgentStatus
     Pending,
     Active,
     Disabled,
+
+    /// <summary>Retired: no job runs on it and it cannot enroll or poll, but its repository stays readable
+    /// (snapshot browse, source of a cross-agent restore). Kept until an Owner deletes it.</summary>
+    Archived,
 }
 
 /// <summary>One Host. Owns exactly one restic repository at <c>{StorageTarget}/{StoragePrefix}</c>.</summary>
@@ -20,6 +26,10 @@ public sealed class Agent
     public string? OsVersion { get; set; }
     public string? Version { get; set; }
     public string? ResticVersion { get; set; }
+
+    /// <summary>Optional features reported by the agent's last heartbeat (<c>AgentCapabilities</c>); empty for agents
+    /// that predate the field.</summary>
+    public List<string> Capabilities { get; set; } = [];
     public DateTimeOffset? LastHeartbeatAt { get; set; }
     public DateTimeOffset? LastBackupAt { get; set; }
     public long? FreeDiskSpace { get; set; }
@@ -55,18 +65,15 @@ public sealed class Agent
     public Guid StorageTargetId { get; set; }
     public StorageTarget? StorageTarget { get; set; }
     public required string StoragePrefix { get; set; }
-    public required string S3AccessKeyId { get; set; }
 
-    /// <summary>Data Protection payloads (escrow). Decrypted only to deliver them at enrollment.</summary>
-    public required string S3SecretKeyProtected { get; set; }
+    /// <summary>The vault secret (type <see cref="SecretType.S3"/>) holding this agent's S3 key. Shared by any
+    /// number of agents; rotating its value rotates all of them, and the agent picks it up with the next job's
+    /// credentials.</summary>
+    public Guid S3SecretId { get; set; }
+    public Secret? S3Secret { get; set; }
+
+    /// <summary>Data Protection payload (escrow). Per agent, never shared: it is the key of this agent's own repository.</summary>
     public required string RepositoryPasswordProtected { get; set; }
-
-    /// <summary>Bumped by an operator's PUT of new S3 credentials; the agent applies them and reports the
-    /// version back in its heartbeat as <see cref="S3CredentialsAppliedVersion"/>.</summary>
-    public int S3CredentialsVersion { get; set; } = 1;
-    public int? S3CredentialsAppliedVersion { get; set; }
-    public DateTimeOffset? S3CredentialsUpdatedAt { get; set; }
-    public string? S3CredentialsUpdatedBy { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? EnrolledAt { get; set; }
@@ -110,8 +117,9 @@ public sealed class StorageTarget
 
 /// <summary>
 /// A reusable PostgreSQL connection on an agent, referenced by policy sources via <c>ConnectionId</c>.
-/// The password itself never appears here: it is escrowed in <see cref="AgentSecret"/> under the name
-/// <see cref="PasswordSecret"/>, and delivered to the agent per job (see <c>JobCredentialsService</c>).
+/// The password itself never appears here: it is a vault <see cref="Secret"/> (type
+/// <see cref="SecretType.Postgres"/>) referenced by <see cref="PasswordSecretId"/>, and delivered to the agent
+/// per job (see <c>JobCredentialsService</c>).
 /// </summary>
 public sealed class PgConnection
 {
@@ -121,23 +129,10 @@ public sealed class PgConnection
     public string Host { get; set; } = "localhost";
     public int Port { get; set; } = 5432;
     public required string Username { get; set; }
-    public required string PasswordSecret { get; set; }
+
+    /// <summary>Null when no password has been chosen yet: the source then fails at backup time, like a missing password.</summary>
+    public Guid? PasswordSecretId { get; set; }
     public string? BinDirectory { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
-}
-
-/// <summary>
-/// Escrowed secret named by a policy source (currently PostgreSQL connection passwords, keyed by
-/// <see cref="PgConnection.PasswordSecret"/>), fetched by the agent per job via the job credentials endpoint.
-/// The agent never persists it: only held in memory for the duration of that job.
-/// </summary>
-public sealed class AgentSecret
-{
-    public Guid AgentId { get; set; }
-    public required string Name { get; set; }
-
-    /// <summary>Data Protection payload (escrow), same scheme as <see cref="Agent.RepositoryPasswordProtected"/>.</summary>
-    public required string ValueProtected { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

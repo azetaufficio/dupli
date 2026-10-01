@@ -20,6 +20,9 @@
       <a routerLink="/logs" routerLinkActive="active">{{ 'app.nav.logs' | transloco }}</a>
       <a routerLink="/alerts" routerLinkActive="active">{{ 'app.nav.alerts' | transloco }}</a>
       <a routerLink="/storage" routerLinkActive="active">{{ 'app.nav.storage' | transloco }}</a>
+      @if (auth.canOperate()) {
+        <a routerLink="/secrets" routerLinkActive="active">{{ 'app.nav.secrets' | transloco }}</a>
+      }
       <a routerLink="/releases" routerLinkActive="active">{{ 'app.nav.releases' | transloco }}</a>
       @if (auth.isOwner()) {
         <a routerLink="/users" routerLinkActive="active">{{ 'app.nav.users' | transloco }}</a>

@@ -193,6 +193,7 @@ public sealed class ServerAgentLoop(
             LastBackupAt = ledger.LastSuccessfulBackupAt(),
             RunningJobs = ledger.RunningJobIds(),
             FreeDiskSpace = FreeDiskSpace(),
+            Capabilities = AgentCapabilities.Supported,
         };
         var response = await server.HeartbeatAsync(updates?.Describe(request) ?? request, ct);
         _desired = response;

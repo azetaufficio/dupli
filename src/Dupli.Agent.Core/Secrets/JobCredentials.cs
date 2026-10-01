@@ -16,6 +16,7 @@ public sealed class JobCredentials : ISecretStore, IDisposable
     private string? _accessKeyId;
     private string? _secretAccessKey;
     private string? _sessionToken;
+    private RepositoryLocationDto? _location;
     private Dictionary<string, string>? _postgres;
 
     public JobCredentials(JobCredentialsResponse response)
@@ -24,6 +25,7 @@ public sealed class JobCredentials : ISecretStore, IDisposable
         _accessKeyId = response.Repository.AccessKeyId;
         _secretAccessKey = response.Repository.SecretAccessKey;
         _sessionToken = response.Repository.SessionToken;
+        _location = response.Repository.Location;
         _postgres = new Dictionary<string, string>(response.Postgres, StringComparer.Ordinal);
     }
 
@@ -31,6 +33,9 @@ public sealed class JobCredentials : ISecretStore, IDisposable
     public string? AccessKeyId => _accessKeyId;
     public string? SecretAccessKey => _secretAccessKey;
     public string? SessionToken => _sessionToken;
+
+    /// <summary>Set for a cross-agent restore: the repository to open instead of the agent's own.</summary>
+    public RepositoryLocationDto? Location => _location;
 
     /// <summary>The only thing looked up by name: a PostgreSQL source's <c>PasswordSecret</c>.</summary>
     public string? Get(string name) => _postgres?.GetValueOrDefault(name);
@@ -48,6 +53,7 @@ public sealed class JobCredentials : ISecretStore, IDisposable
         _accessKeyId = null;
         _secretAccessKey = null;
         _sessionToken = null;
+        _location = null;
         _postgres?.Clear();
         _postgres = null;
     }

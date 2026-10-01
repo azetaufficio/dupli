@@ -75,9 +75,20 @@ public sealed record RetryConfig
 
 public static class RepositoryConfigExtensions
 {
-    /// <summary>Builds the restic repository string and the backend environment from config + this job's credentials.</summary>
+    /// <summary>Builds the restic repository string and the backend environment from config + this job's credentials.
+    /// When the credentials carry a <see cref="JobCredentials.Location"/> (cross-agent restore) they describe another
+    /// agent's repository and replace the configured one entirely, region included.</summary>
     public static RepositoryTarget Resolve(this RepositoryConfig config, JobCredentials credentials, string? resticCacheDir)
     {
+        if (credentials.Location is { } location)
+            config = new RepositoryConfig
+            {
+                Endpoint = location.Endpoint,
+                Bucket = location.Bucket,
+                Prefix = location.Prefix,
+                Region = location.Region,
+            };
+
         var repository = config.Raw ?? BuildS3Repository(config);
         var password = credentials.RepositoryPassword
             ?? throw new InvalidOperationException("Job credentials did not include a repository password");

@@ -18,6 +18,7 @@ const TONES: Record<string, Tone> = {
   Offline: 'bad',
   Cancelled: 'muted',
   Disabled: 'muted',
+  Archived: 'muted',
   Error: 'bad',
   Fatal: 'bad',
   Warning: 'warn',

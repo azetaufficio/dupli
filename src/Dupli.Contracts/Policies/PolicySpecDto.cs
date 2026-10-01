@@ -34,7 +34,7 @@ public sealed record PostgresSourceDto : BackupSourceDto
     public int Port { get; init; } = 5432;
     public required string Username { get; init; }
 
-    /// <summary>Name of the secret holding the password in the agent secret store.</summary>
+    /// <summary>Id (Guid string) of the vault secret holding the password; empty when the connection has none. Opaque to the agent: it looks the password up by this key in the job credentials.</summary>
     public required string PasswordSecret { get; init; }
 
     public DatabaseSelection DatabaseSelection { get; init; } = DatabaseSelection.AllExcept;

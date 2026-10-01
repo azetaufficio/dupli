@@ -5,6 +5,7 @@ using Dupli.Server.Api;
 using Dupli.Server.Background;
 using Dupli.Server.Domain.Jobs;
 using Dupli.Server.Domain.Monitoring;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Tests.Infrastructure;
 
 namespace Dupli.Server.Tests;
@@ -30,13 +31,14 @@ public sealed class JobFlowTests(PostgresFixture postgres) : IAsyncLifetime
         ],
     };
 
-    private async Task<PgConnectionDto> CreateConnectionAsync(Guid agentId, string name = "postgres@localhost:5432") =>
+    private async Task<PgConnectionDto> CreateConnectionAsync(Guid agentId, string name = "postgres@localhost:5432", Guid? passwordSecretId = null) =>
         await (await _server.Admin().PostJsonAsync($"/api/admin/agents/{agentId}/connections", new PgConnectionRequest
         {
             Name = name,
             Host = "localhost",
             Port = 5432,
             Username = "postgres",
+            PasswordSecretId = passwordSecretId,
         })).ReadAsync<PgConnectionDto>();
 
     private async Task<PolicyDto> CreatePolicyAsync(Guid agentId, PolicyRequest? request = null)
@@ -68,7 +70,8 @@ public sealed class JobFlowTests(PostgresFixture postgres) : IAsyncLifetime
     public async Task Run_now_is_assigned_once_executed_and_recorded()
     {
         var agent = await _server.EnrollAsync();
-        var connection = await CreateConnectionAsync(agent.AgentId);
+        var secret = await _server.CreateSecretAsync("pg password", SecretType.Postgres);
+        var connection = await CreateConnectionAsync(agent.AgentId, passwordSecretId: secret.Id);
         var policy = await CreatePolicyAsync(agent.AgentId, Policy(connection.Id));
         var job = await (await _server.Admin().PostAsync($"/api/admin/policies/{policy.Id}/run", null)).ReadAsync<JobDto>();
 
@@ -78,7 +81,7 @@ public sealed class JobFlowTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(policy.Id.ToString(), payload.Policy.PolicyId);
         Assert.Equal(2, payload.Policy.Sources.Count);
         var pg = Assert.IsType<PostgresSourceDto>(payload.Policy.Sources.Single(s => s.SourceId == "pg"));
-        Assert.Equal(connection.PasswordSecret, pg.PasswordSecret);
+        Assert.Equal(secret.Id.ToString(), pg.PasswordSecret); // the vault secret id, opaque to the agent
         Assert.Equal(["scratch"], pg.ExcludeDatabases);
 
         // Lost response: the same job is delivered again, nothing new is assigned.

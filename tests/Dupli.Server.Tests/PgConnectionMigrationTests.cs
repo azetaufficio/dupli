@@ -1,9 +1,9 @@
 using System.Text.Json;
 using Dapper;
 using DbUp;
+using DbUp.Engine;
 using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Tests.Infrastructure;
-using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Dupli.Server.Tests;
@@ -16,20 +16,29 @@ namespace Dupli.Server.Tests;
 [Collection(ServerCollection.Name)]
 public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
 {
+    /// <summary>The leading number of a script resource name, e.g. <c>...Scripts.0005_pg_connections.sql</c> is 5.</summary>
+    internal static int ScriptNumber(string resourceName) =>
+        int.Parse(resourceName.Split(".Scripts.")[^1][..4]);
+
+    /// <summary>Applies the not-yet-applied scripts numbered up to and including <paramref name="lastScript"/>.</summary>
+    internal static DatabaseUpgradeResult UpgradeUpTo(string connectionString, int lastScript) =>
+        DeployChanges.To.PostgresqlDatabase(connectionString)
+            .WithScriptsEmbeddedInAssembly(typeof(DatabaseMigrator).Assembly,
+                name => name.EndsWith(".sql", StringComparison.Ordinal) && ScriptNumber(name) <= lastScript)
+            .WithTransactionPerScript()
+            .LogToNowhere()
+            .Build()
+            .PerformUpgrade();
+
     [Fact]
     public async Task Legacy_postgres_sources_become_connections_and_specs_are_rewritten()
     {
         var connectionString = postgres.ConnectionString($"dupli_migrate_{Guid.NewGuid():N}");
         EnsureDatabase.For.PostgresqlDatabase(connectionString);
 
-        // Apply every script except 0005: the one under test runs against data seeded in the old shape.
-        var baseline = DeployChanges.To.PostgresqlDatabase(connectionString)
-            .WithScriptsEmbeddedInAssembly(typeof(DatabaseMigrator).Assembly,
-                name => name.EndsWith(".sql", StringComparison.Ordinal) && !name.Contains("0005_pg_connections", StringComparison.Ordinal))
-            .WithTransactionPerScript()
-            .LogToNowhere()
-            .Build();
-        var baselineResult = baseline.PerformUpgrade();
+        // Apply the scripts before 0005 only: the one under test (and everything after it, which builds on it)
+        // runs against data seeded in the old shape.
+        var baselineResult = UpgradeUpTo(connectionString, 4);
         Assert.True(baselineResult.Successful, baselineResult.Error?.ToString());
 
         var storageTargetId = Guid.NewGuid();
@@ -69,8 +78,10 @@ public sealed class PgConnectionMigrationTests(PostgresFixture postgres)
             await conn.ExecuteAsync(sql, new { storageTargetId, agentId, policyId, sourceMainId, sourceOtherSecretId });
         }
 
-        // Applies whatever is not yet in the DbUp journal: 0005 only.
-        DatabaseMigrator.Migrate(connectionString, NullLogger.Instance);
+        // Applies whatever is not yet in the DbUp journal up to 0005: the later scripts move the password
+        // column this test checks into the secret vault (see SecretVaultMigrationTests).
+        var migration = UpgradeUpTo(connectionString, 5);
+        Assert.True(migration.Successful, migration.Error?.ToString());
 
         await using var verify = new NpgsqlConnection(connectionString);
         await verify.OpenAsync();

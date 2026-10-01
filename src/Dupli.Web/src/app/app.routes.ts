@@ -60,6 +60,12 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/storage').then((m) => m.StoragePage),
   },
   {
+    path: 'secrets',
+    title: 'Secrets · Dupli',
+    canMatch: [() => inject(AuthService).canOperate()],
+    loadComponent: () => import('./pages/secrets').then((m) => m.SecretsPage),
+  },
+  {
     path: 'releases',
     title: 'Releases · Dupli',
     loadComponent: () => import('./pages/releases').then((m) => m.ReleasesPage),

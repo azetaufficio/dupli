@@ -148,6 +148,9 @@ public sealed class JobExecutor(AgentRuntime runtime, JobLedger ledger, TimeProv
         var target = RestoreGuard.ResolveTarget(payload.TargetDirectory, jobId, runtime.Paths, policies);
         RestoreGuard.EnsureEmpty(target);
 
+        if (payload.SourceAgentId is { } sourceAgentId)
+            logger.LogWarning("Cross-agent restore: reading the repository of agent {SourceAgentId} (repository {Repository})",
+                sourceAgentId, repository);
         logger.LogInformation("Restoring snapshot {SnapshotId} ({Count} includes) to {Target}",
             payload.SnapshotId, payload.Includes.Count, target);
         await runtime.Engine.RestoreAsync(new RestoreRequest(repository, payload.SnapshotId, target, payload.Includes), ct);

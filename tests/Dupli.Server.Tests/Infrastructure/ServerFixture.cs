@@ -7,6 +7,7 @@ using Dupli.Server.Api;
 using Dupli.Server.Auth;
 using Dupli.Server.Domain.Monitoring;
 using Dupli.Server.Domain.Operators;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Infrastructure.Database;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authentication;
@@ -76,16 +77,19 @@ public sealed class DupliTestServer : WebApplicationFactory<Program>
     private readonly string _connectionString;
     private readonly string _authMode;
     private readonly IReadOnlyDictionary<string, string?> _settings;
+    private readonly Action<IServiceCollection>? _configureServices;
     private readonly string _dataDir = Path.Combine(Path.GetTempPath(), "dupli-tests", "server", Guid.NewGuid().ToString("N"));
 
     public FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
     public CapturingNotificationChannel Notifications { get; } = new();
 
-    public DupliTestServer(PostgresFixture postgres, string authMode = "None", IReadOnlyDictionary<string, string?>? settings = null)
+    public DupliTestServer(PostgresFixture postgres, string authMode = "None", IReadOnlyDictionary<string, string?>? settings = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         _connectionString = postgres.ConnectionString($"dupli_{Guid.NewGuid():N}");
         _authMode = authMode;
         _settings = settings ?? new Dictionary<string, string?>();
+        _configureServices = configureServices;
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -113,6 +117,7 @@ public sealed class DupliTestServer : WebApplicationFactory<Program>
         {
             services.AddSingleton<TimeProvider>(Time);
             services.AddSingleton<INotificationChannel>(Notifications);
+            _configureServices?.Invoke(services);
             if (_authMode == "EntraId")
             {
                 // No metadata download: the challenge only needs the authorization endpoint.
@@ -237,9 +242,24 @@ public static class DupliTestServerExtensions
     public static Task<HttpResponseMessage> PutJsonAsync<T>(this HttpClient client, string url, T body) =>
         client.PutAsJsonAsync(url, body, DupliJson.Options);
 
-    public static async Task<AgentDto> CreateAgentAsync(this DupliTestServer server, string name = "vm-01")
+    public static async Task<SecretDto> CreateSecretAsync(
+        this DupliTestServer server, string name, SecretType type = SecretType.S3, string? accessKeyId = null, string value = "secret-value")
+    {
+        var response = await server.Admin().PostJsonAsync("/api/admin/secrets", new CreateSecretRequest
+        {
+            Name = name,
+            Type = type,
+            AccessKeyId = type == SecretType.S3 ? accessKeyId ?? $"AK-{name}" : null,
+            Value = value,
+        });
+        return await response.ReadAsync<SecretDto>();
+    }
+
+    /// <summary>Creates the agent with its own S3 secret (<c>AK-{name}</c>/<c>SK-{name}</c>) unless <paramref name="s3SecretId"/> is given.</summary>
+    public static async Task<AgentDto> CreateAgentAsync(this DupliTestServer server, string name = "vm-01", Guid? s3SecretId = null)
     {
         var admin = server.Admin();
+        s3SecretId ??= (await server.CreateSecretAsync($"S3 {name}", SecretType.S3, $"AK-{name}", $"SK-{name}")).Id;
         var storages = await (await admin.GetAsync("/api/admin/storage-targets")).ReadAsync<List<StorageTargetDto>>();
         var storage = storages.FirstOrDefault() ?? await (await admin.PostJsonAsync("/api/admin/storage-targets",
             new CreateStorageTargetRequest("rustfs", "http://localhost:9000", "backups", "us-east-1"))).ReadAsync<StorageTargetDto>();
@@ -249,8 +269,7 @@ public static class DupliTestServerExtensions
             Name = name,
             StorageTargetId = storage.Id,
             StoragePrefix = $"agents/{name}",
-            S3AccessKeyId = $"AK-{name}",
-            S3SecretAccessKey = $"SK-{name}",
+            S3SecretId = s3SecretId.Value,
             RepositoryPassword = $"repo-password-{name}",
         })).ReadAsync<AgentDto>();
     }
@@ -285,7 +304,13 @@ public static class DupliTestServerExtensions
     public static async Task<EnrolledAgent> EnrollAsync(this DupliTestServer server, string name = "vm-01", string machineId = "machine-1")
     {
         var agent = await server.CreateAgentAsync(name);
-        var token = await (await server.Admin().PostAsync($"/api/admin/agents/{agent.Id}/enrollment-tokens", null))
+        return await server.EnrollExistingAsync(agent.Id, name, machineId);
+    }
+
+    /// <summary>Enrolls an agent created beforehand (e.g. one sharing an S3 secret with another).</summary>
+    public static async Task<EnrolledAgent> EnrollExistingAsync(this DupliTestServer server, Guid agentId, string name, string machineId)
+    {
+        var token = await (await server.Admin().PostAsync($"/api/admin/agents/{agentId}/enrollment-tokens", null))
             .ReadAsync<EnrollmentTokenDto>();
 
         var anonymous = server.CreateClient();

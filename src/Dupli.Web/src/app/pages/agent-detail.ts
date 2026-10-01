@@ -19,6 +19,7 @@ import {
   Policy,
   Release,
   Run,
+  Secret,
   StorageTarget,
   SystemJobType,
   UpdateAgentSettingsRequest,
@@ -43,6 +44,18 @@ type Tab =
   | 'alerts'
   | 'updates';
 
+const TABS: Tab[] = [
+  'policies',
+  'connections',
+  'snapshots',
+  'jobs',
+  'history',
+  'restore-tests',
+  'logs',
+  'alerts',
+  'updates',
+];
+
 interface UpdateSettingsForm {
   channel: AgentChannel;
   pinnedAgentVersion: string;
@@ -55,13 +68,12 @@ interface ConnectionForm {
   port: number;
   username: string;
   binDirectory: string;
-  /** Write-only, always starts empty (even when editing): left blank, the escrowed password is unchanged. */
-  password: string;
+  /** Vault secret (type Postgres) holding the password; null for a connection without one. */
+  passwordSecretId: string | null;
 }
 
 interface CredentialsForm {
-  accessKeyId: string;
-  secretAccessKey: string;
+  s3SecretId: string;
   skipVerification: boolean;
 }
 
@@ -72,7 +84,7 @@ function emptyConnectionForm(): ConnectionForm {
     port: 5432,
     username: 'postgres',
     binDirectory: '',
-    password: '',
+    passwordSecretId: null,
   };
 }
 
@@ -117,12 +129,20 @@ const REFRESH_MS = 15_000;
                 {{ 'agentDetail.actions.generateToken' | transloco }}
               </button>
             }
-            @if (a.status === 'Disabled') {
+            @if (a.status === 'Disabled' || a.status === 'Archived') {
               <button type="button" class="btn primary" (click)="enable(a)">
                 {{ 'agentDetail.actions.reEnable' | transloco }}
               </button>
             }
-            @if ((a.status === 'Pending' || a.status === 'Disabled') && auth.isOwner()) {
+            @if ((a.status === 'Active' || a.status === 'Disabled') && auth.isOwner()) {
+              <button type="button" class="btn danger" (click)="archive(a)">
+                {{ 'agentDetail.actions.archive' | transloco }}
+              </button>
+            }
+            @if (
+              (a.status === 'Pending' || a.status === 'Disabled' || a.status === 'Archived') &&
+              auth.isOwner()
+            ) {
               <button type="button" class="btn danger" (click)="openDeleteForm(a)">
                 {{ 'agentDetail.actions.deleteAgent' | transloco }}
               </button>
@@ -172,10 +192,15 @@ const REFRESH_MS = 15_000;
         </section>
       }
 
+      @if (a.status === 'Archived') {
+        <p class="hint">{{ 'agentDetail.archivedNotice' | transloco }}</p>
+      }
+
       @if (showDeleteForm()) {
         <section class="card">
           <h2>{{ 'agentDetail.actions.deleteAgent' | transloco }}</h2>
           <p class="hint" [innerHTML]="'agentDetail.deleteForm.hint' | transloco: { name: a.name }"></p>
+          <p class="error-box" [innerHTML]="'agentDetail.deleteForm.passwordLost' | transloco"></p>
           <form (ngSubmit)="deleteAgent(a)" #deleteForm="ngForm">
             <label class="field">
               {{ 'agentDetail.deleteForm.confirmPrompt' | transloco: { name: a.name } }}
@@ -246,7 +271,7 @@ const REFRESH_MS = 15_000;
           <h2>{{ 'agentDetail.repository.title' | transloco }}</h2>
           @if (auth.isOwner()) {
             <button type="button" class="btn small" (click)="openCredentialsForm(a)">
-              {{ 'agentDetail.repository.updateCredentials' | transloco }}
+              {{ 'agentDetail.repository.changeSecret' | transloco }}
             </button>
           }
         </div>
@@ -260,25 +285,12 @@ const REFRESH_MS = 15_000;
             <dd class="mono">{{ a.storagePrefix }}</dd>
           </div>
           <div>
-            <dt>{{ 'agentDetail.repository.accessKeyId' | transloco }}</dt>
-            <dd class="mono">{{ a.s3AccessKeyId }}</dd>
+            <dt>{{ 'agentDetail.repository.s3Secret' | transloco }}</dt>
+            <dd>{{ a.s3SecretName }}</dd>
           </div>
           <div>
-            <dt>{{ 'agentDetail.repository.credentialsStatus' | transloco }}</dt>
-            <dd>
-              <app-badge
-                [value]="storageCredentialsStatus()"
-                [text]="storageCredentialsStatusText()"
-              />
-              @if (a.s3CredentialsUpdatedAt) {
-                <span class="muted">
-                  {{
-                    'agentDetail.repository.updatedAt'
-                      | transloco: { date: a.s3CredentialsUpdatedAt | datetime }
-                  }}
-                </span>
-              }
-            </dd>
+            <dt>{{ 'agentDetail.repository.accessKeyId' | transloco }}</dt>
+            <dd class="mono">{{ a.s3AccessKeyId }}</dd>
           </div>
         </dl>
 
@@ -286,18 +298,13 @@ const REFRESH_MS = 15_000;
           <form (ngSubmit)="saveStorageCredentials(a)" #credForm="ngForm">
             <div class="form-row">
               <label class="field">
-                {{ 'agentDetail.repository.accessKeyId' | transloco }}
-                <input name="credAccessKeyId" [(ngModel)]="credentialsForm.accessKeyId" required />
-              </label>
-              <label class="field">
-                {{ 'agentDetail.credentialsForm.secretAccessKey' | transloco }}
-                <input
-                  type="password"
-                  name="credSecretAccessKey"
-                  [(ngModel)]="credentialsForm.secretAccessKey"
-                  autocomplete="new-password"
-                  required
-                />
+                {{ 'agentDetail.repository.s3Secret' | transloco }}
+                <select name="credS3SecretId" [(ngModel)]="credentialsForm.s3SecretId" required>
+                  @for (s of s3Secrets(); track s.id) {
+                    <option [value]="s.id">{{ s.name }} ({{ s.accessKeyId }})</option>
+                  }
+                </select>
+                <span class="hint">{{ 'agentDetail.credentialsForm.secretHint' | transloco }}</span>
               </label>
             </div>
             <label class="check">
@@ -308,13 +315,6 @@ const REFRESH_MS = 15_000;
               />
               {{ 'agentDetail.credentialsForm.skipVerification' | transloco }}
             </label>
-            <p
-              class="hint"
-              [innerHTML]="
-                'agentDetail.credentialsForm.revokeHint'
-                  | transloco: { status: 'agentDetail.status.applied' | transloco }
-              "
-            ></p>
             @if (credentialsError()) {
               <div class="error-box">{{ credentialsError() }}</div>
             }
@@ -514,29 +514,13 @@ const REFRESH_MS = 15_000;
                 <div class="form-row">
                   <label class="field">
                     {{ 'agentDetail.connectionsTab.table.password' | transloco }}
-                    @if (editingConnectionId()) {
-                      <app-badge
-                        [value]="editingConnectionPasswordSet() ? 'Active' : 'Disabled'"
-                        [text]="
-                          (editingConnectionPasswordSet()
-                            ? 'agentDetail.connectionsTab.passwordSet'
-                            : 'agentDetail.connectionsTab.passwordMissing'
-                          ) | transloco
-                        "
-                      />
-                    }
-                    <input
-                      type="password"
-                      name="connPassword"
-                      autocomplete="new-password"
-                      [(ngModel)]="connectionForm.password"
-                    />
-                    <span class="hint">{{
-                      (editingConnectionId()
-                        ? 'agentDetail.connectionsTab.passwordHintEditing'
-                        : 'agentDetail.connectionsTab.passwordHintNew'
-                      ) | transloco
-                    }}</span>
+                    <select name="connPasswordSecret" [(ngModel)]="connectionForm.passwordSecretId">
+                      <option [ngValue]="null">{{ 'agentDetail.connectionsTab.noSecret' | transloco }}</option>
+                      @for (s of postgresSecrets(); track s.id) {
+                        <option [ngValue]="s.id">{{ s.name }}</option>
+                      }
+                    </select>
+                    <span class="hint">{{ 'agentDetail.connectionsTab.passwordHint' | transloco }}</span>
                   </label>
                 </div>
                 @if (connectionError()) {
@@ -591,15 +575,14 @@ const REFRESH_MS = 15_000;
                         <td class="mono">{{ c.port }}</td>
                         <td class="mono">{{ c.username }}</td>
                         <td>
-                          <app-badge
-                            [value]="c.passwordSet ? 'Active' : 'Disabled'"
-                            [text]="
-                              (c.passwordSet
-                                ? 'agentDetail.connectionsTab.passwordSet'
-                                : 'agentDetail.connectionsTab.passwordMissing'
-                              ) | transloco
-                            "
-                          />
+                          @if (c.passwordSecretName) {
+                            {{ c.passwordSecretName }}
+                          } @else {
+                            <app-badge
+                              value="Disabled"
+                              [text]="'agentDetail.connectionsTab.passwordMissing' | transloco"
+                            />
+                          }
                         </td>
                         <td class="mono">{{ c.binDirectory ?? '—' }}</td>
                         <td class="num">
@@ -626,7 +609,7 @@ const REFRESH_MS = 15_000;
         }
         @case ('snapshots') {
           <section class="card">
-            <app-snapshot-browser [agentId]="a.id" (restored)="tab.set('jobs')" />
+            <app-snapshot-browser [agentId]="a.id" (restored)="restored($event)" />
           </section>
         }
         @case ('jobs') {
@@ -876,6 +859,8 @@ const REFRESH_MS = 15_000;
 })
 export class AgentDetailPage {
   readonly id = input.required<string>();
+  /** `?tab=` query parameter (route input binding): opens that tab, e.g. after queuing a cross-agent restore. */
+  readonly initialTab = input<string | undefined>(undefined, { alias: 'tab' });
 
   protected readonly auth = inject(AuthService);
   private readonly api = inject(ApiService);
@@ -927,6 +912,19 @@ export class AgentDetailPage {
       : undefined,
   );
 
+  // The vault is readable by Operators; fetched only when a form that picks from it is open.
+  protected readonly secrets = httpResource<Secret[]>(() =>
+    this.auth.canOperate() && (this.showCredentialsForm() || this.tab() === 'connections')
+      ? '/api/admin/secrets'
+      : undefined,
+  );
+  protected readonly s3Secrets = computed(() =>
+    (this.secrets.value() ?? []).filter((s) => s.type === 'S3'),
+  );
+  protected readonly postgresSecrets = computed(() =>
+    (this.secrets.value() ?? []).filter((s) => s.type === 'Postgres'),
+  );
+
   protected readonly connectionNames = computed(() => lookup(this.connections.value()));
   protected readonly openAlertCount = computed(
     () => (this.alerts.value() ?? []).filter((a) => !a.resolvedAt).length,
@@ -956,11 +954,10 @@ export class AgentDetailPage {
 
   protected connectionForm: ConnectionForm = emptyConnectionForm();
   protected readonly editingConnectionId = signal<string | null>(null);
-  protected readonly editingConnectionPasswordSet = signal(false);
   protected readonly savingConnection = signal(false);
   protected readonly connectionError = signal<string | null>(null);
 
-  protected credentialsForm: CredentialsForm = { accessKeyId: '', secretAccessKey: '', skipVerification: false };
+  protected credentialsForm: CredentialsForm = { s3SecretId: '', skipVerification: false };
   protected readonly showCredentialsForm = signal(false);
   protected readonly savingCredentials = signal(false);
   protected readonly credentialsError = signal<string | null>(null);
@@ -972,26 +969,14 @@ export class AgentDetailPage {
 
   protected readonly runningAll = signal(false);
 
-  /** "Active" (applied), "Pending" (not yet applied) or "Missed" (agent too old to report it at all). */
-  protected readonly storageCredentialsStatus = computed<'Active' | 'Pending' | 'Missed'>(() => {
-    const a = this.agent.value();
-    if (!a || a.s3CredentialsAppliedVersion === null) return a?.lastHeartbeatAt ? 'Missed' : 'Pending';
-    return a.s3CredentialsAppliedVersion >= a.s3CredentialsVersion ? 'Active' : 'Pending';
-  });
-  protected readonly storageCredentialsStatusText = computed(() => {
-    switch (this.storageCredentialsStatus()) {
-      case 'Active':
-        return this.transloco.translate('agentDetail.status.applied');
-      case 'Missed':
-        return this.transloco.translate('agentDetail.status.tooOldForCredentials');
-      default:
-        return this.transloco.translate('agentDetail.status.waitingForAgent');
-    }
-  });
-
   constructor() {
     const timer = setInterval(() => this.refresh(), REFRESH_MS);
     inject(DestroyRef).onDestroy(() => clearInterval(timer));
+
+    effect(() => {
+      const requested = this.initialTab() as Tab | undefined;
+      if (requested && TABS.includes(requested)) this.tab.set(requested);
+    });
 
     effect(() => {
       if (this.settingsReady()) return;
@@ -1097,6 +1082,25 @@ export class AgentDetailPage {
       this.toasts.success(this.transloco.translate('agentDetail.toasts.agentDisabled', { name: a.name }));
       this.agent.reload();
     });
+  }
+
+  protected async archive(a: Agent): Promise<void> {
+    const ok = await this.confirm.ask(
+      this.transloco.translate('agentDetail.confirms.archiveAgentTitle', { name: a.name }),
+      this.transloco.translate('agentDetail.confirms.archiveAgentBody'),
+      { confirmLabel: this.transloco.translate('agentDetail.actions.archive'), danger: true },
+    );
+    if (!ok) return;
+    this.api.archiveAgent(a.id).subscribe(() => {
+      this.toasts.success(this.transloco.translate('agentDetail.toasts.agentArchived', { name: a.name }));
+      this.agent.reload();
+    });
+  }
+
+  /** A restore onto another agent is a job of that agent: follow it there. */
+  protected restored(job: Job): void {
+    if (job.agentId === this.id()) this.tab.set('jobs');
+    else this.router.navigate(['/agents', job.agentId], { queryParams: { tab: 'jobs' } });
   }
 
   protected async enable(a: Agent): Promise<void> {
@@ -1218,7 +1222,6 @@ export class AgentDetailPage {
 
   protected editConnection(c: PgConnection): void {
     this.editingConnectionId.set(c.id);
-    this.editingConnectionPasswordSet.set(c.passwordSet);
     this.connectionError.set(null);
     this.connectionForm = {
       name: c.name,
@@ -1226,13 +1229,12 @@ export class AgentDetailPage {
       port: c.port,
       username: c.username,
       binDirectory: c.binDirectory ?? '',
-      password: '',
+      passwordSecretId: c.passwordSecretId,
     };
   }
 
   protected cancelEditConnection(): void {
     this.editingConnectionId.set(null);
-    this.editingConnectionPasswordSet.set(false);
     this.connectionError.set(null);
     this.connectionForm = emptyConnectionForm();
   }
@@ -1244,7 +1246,7 @@ export class AgentDetailPage {
       port: Number(this.connectionForm.port),
       username: this.connectionForm.username.trim(),
       binDirectory: this.connectionForm.binDirectory.trim() || null,
-      ...(this.connectionForm.password.trim() ? { password: this.connectionForm.password.trim() } : {}),
+      passwordSecretId: this.connectionForm.passwordSecretId,
     };
     const context = new HttpContext().set(SILENT_ERRORS, true);
     const id = this.editingConnectionId();
@@ -1284,7 +1286,7 @@ export class AgentDetailPage {
   }
 
   protected openCredentialsForm(a: Agent): void {
-    this.credentialsForm = { accessKeyId: a.s3AccessKeyId, secretAccessKey: '', skipVerification: false };
+    this.credentialsForm = { s3SecretId: a.s3SecretId, skipVerification: false };
     this.credentialsError.set(null);
     this.showCredentialsForm.set(true);
   }
@@ -1296,8 +1298,7 @@ export class AgentDetailPage {
 
   protected saveStorageCredentials(a: Agent): void {
     const request: UpdateAgentStorageCredentialsRequest = {
-      accessKeyId: this.credentialsForm.accessKeyId.trim(),
-      secretAccessKey: this.credentialsForm.secretAccessKey,
+      s3SecretId: this.credentialsForm.s3SecretId,
       skipVerification: this.credentialsForm.skipVerification,
     };
     this.savingCredentials.set(true);

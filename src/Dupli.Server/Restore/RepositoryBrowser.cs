@@ -23,7 +23,7 @@ using Agent = Dupli.Server.Domain.Agents.Agent;
 /// Read-only view of an agent's restic repository, run by the server with the escrowed credentials
 /// (<c>--no-lock</c>): snapshot list and browse work with the VM offline or busy. Restores stay agent jobs.
 /// </summary>
-public sealed class RepositoryBrowser : IResticBinaryProvider
+public class RepositoryBrowser : IResticBinaryProvider
 {
     private readonly IServiceScopeFactory _scopes;
     private readonly IOptions<DupliServerOptions> _options;
@@ -93,10 +93,11 @@ public sealed class RepositoryBrowser : IResticBinaryProvider
     }
 
     /// <summary>
-    /// Read-only snapshot listing with candidate S3 credentials, used to validate a storage credentials update
-    /// before it is saved. Throws <see cref="ApiException"/> (422, restic's own error) on failure.
+    /// Read-only snapshot listing with candidate S3 credentials, used to validate a secret rotation or an agent's
+    /// switch to another secret before it is saved. Throws <see cref="ApiException"/> (422, restic's own error)
+    /// on failure. Virtual so tests can fake the repository.
     /// </summary>
-    public async Task VerifyCredentialsAsync(Agent agent, string accessKeyId, string secretAccessKey, CancellationToken ct)
+    public virtual async Task VerifyCredentialsAsync(Agent agent, string accessKeyId, string secretAccessKey, CancellationToken ct)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var protector = scope.ServiceProvider.GetRequiredService<SecretProtector>();
@@ -127,7 +128,7 @@ public sealed class RepositoryBrowser : IResticBinaryProvider
     }
 
     /// <summary>The snapshot (by full or short id), or null when the repository has none with that id.</summary>
-    public async Task<SnapshotInfo?> FindSnapshotAsync(Guid agentId, string snapshotId, CancellationToken ct)
+    public virtual async Task<SnapshotInfo?> FindSnapshotAsync(Guid agentId, string snapshotId, CancellationToken ct)
     {
         static SnapshotInfo? Match(IEnumerable<SnapshotInfo> all, string id) =>
             all.FirstOrDefault(s => s.Id == id || s.ShortId == id);
@@ -168,7 +169,7 @@ public sealed class RepositoryBrowser : IResticBinaryProvider
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<DupliDbContext>();
         var protector = scope.ServiceProvider.GetRequiredService<SecretProtector>();
-        var agent = await db.Agents.AsNoTracking().Include(a => a.StorageTarget)
+        var agent = await db.Agents.AsNoTracking().Include(a => a.StorageTarget).Include(a => a.S3Secret)
             .SingleOrDefaultAsync(a => a.Id == agentId, ct) ?? throw ApiException.NotFound("Agent");
         return BuildRepository(agent, protector, CacheDirectory(agentId), ResolveEndpoint(agent.StorageTarget!.Endpoint));
     }
@@ -179,10 +180,13 @@ public sealed class RepositoryBrowser : IResticBinaryProvider
         Options.EndpointOverrides
             .FirstOrDefault(o => string.Equals(o.From.TrimEnd('/'), endpoint.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))?.To;
 
-    /// <summary>The agent's own (escrowed) credentials.</summary>
-    internal static RepositoryTarget BuildRepository(Agent agent, SecretProtector protector, string cacheDirectory, string? endpoint = null) =>
-        BuildRepository(agent, agent.S3AccessKeyId, protector.Unprotect(agent.S3SecretKeyProtected),
+    /// <summary>The agent's own (escrowed) credentials: its S3 secret from the vault and its repository password.</summary>
+    internal static RepositoryTarget BuildRepository(Agent agent, SecretProtector protector, string cacheDirectory, string? endpoint = null)
+    {
+        var secret = agent.S3Secret ?? throw new InvalidOperationException("S3 secret not loaded");
+        return BuildRepository(agent, secret.AccessKeyId!, protector.Unprotect(secret.ValueProtected),
             protector.Unprotect(agent.RepositoryPasswordProtected), cacheDirectory, endpoint);
+    }
 
     /// <summary>Explicit credentials, e.g. a candidate S3 key not yet saved (<see cref="VerifyCredentialsAsync"/>).</summary>
     internal static RepositoryTarget BuildRepository(

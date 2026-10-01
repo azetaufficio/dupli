@@ -19,8 +19,9 @@ public sealed class CreateAgentRequest
     public required string Name { get; init; }
     public required Guid StorageTargetId { get; init; }
     public required string StoragePrefix { get; init; }
-    public required string S3AccessKeyId { get; init; }
-    public required string S3SecretAccessKey { get; init; }
+
+    /// <summary>A vault secret of type S3 (see <c>SecretsApi</c>); shared with any other agent that uses it.</summary>
+    public required Guid S3SecretId { get; init; }
 
     /// <summary>Existing repository password (e.g. an M1 agent). Generated when omitted.</summary>
     public string? RepositoryPassword { get; init; }
@@ -57,27 +58,25 @@ public sealed record AgentDto(
     DateTimeOffset? LastUpdateAt,
     string? ResticUpdateError,
 
-    /// <summary>Never the secret access key: only enough to tell the operator which key is configured.</summary>
+    /// <summary>The vault secret holding the agent's S3 key. Never the secret access key itself: only enough
+    /// to tell the operator which key is configured.</summary>
+    Guid S3SecretId,
+    string S3SecretName,
     string S3AccessKeyId,
-    int S3CredentialsVersion,
 
-    /// <summary>Version the agent last reported as applied. Behind <see cref="S3CredentialsVersion"/>: it has
-    /// not picked up the latest credentials yet (or is too old to report it at all, in which case this is null).</summary>
-    int? S3CredentialsAppliedVersion,
-    DateTimeOffset? S3CredentialsUpdatedAt);
+    /// <summary>Optional features the agent reported (<c>AgentCapabilities</c>); the UI only offers an agent as the
+    /// target of a cross-agent restore when it has <c>restore.location</c>.</summary>
+    IReadOnlyList<string> Capabilities);
 
 /// <summary>Channel/pins an operator can change from the UI.</summary>
 public sealed record UpdateAgentSettingsRequest(string Channel, string? PinnedAgentVersion, string? PinnedResticVersion);
 
-/// <summary>Owner only. Verified against the repository unless <see cref="SkipVerification"/> (e.g. the bucket
-/// or the agent VM is unreachable from the server right now).</summary>
+/// <summary>Owner only. The S3 secret is verified against the agent's repository unless <see cref="SkipVerification"/>
+/// (e.g. the bucket or the agent VM is unreachable from the server right now).</summary>
 public sealed class UpdateAgentStorageCredentialsRequest
 {
-    public required string AccessKeyId { get; init; }
-    public required string SecretAccessKey { get; init; }
+    public required Guid S3SecretId { get; init; }
     public bool SkipVerification { get; init; }
-
-    public override string ToString() => "UpdateAgentStorageCredentialsRequest";
 }
 
 public sealed record EnrollmentTokenDto(string Token, DateTimeOffset ExpiresAt);
@@ -141,8 +140,8 @@ public sealed record PgConnectionRequest
 
     public string? BinDirectory { get; init; }
 
-    /// <summary>Write-only: when set, replaces the escrowed password. Never returned by any endpoint.</summary>
-    public string? Password { get; init; }
+    /// <summary>A vault secret of type Postgres (see <c>SecretsApi</c>); null for a connection without a password.</summary>
+    public Guid? PasswordSecretId { get; init; }
 
     public override string ToString() => $"PgConnectionRequest({Name})";
 }
@@ -154,14 +153,13 @@ public sealed record PgConnectionDto(
     string Host,
     int Port,
     string Username,
-    string PasswordSecret,
     string? BinDirectory,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
 
-    /// <summary>Whether a password is currently escrowed under <see cref="PasswordSecret"/>. The value itself
-    /// is never part of this DTO.</summary>
-    bool PasswordSet);
+    /// <summary>The vault secret holding the password, if one is chosen. Its value is never part of this DTO.</summary>
+    Guid? PasswordSecretId,
+    string? PasswordSecretName);
 
 public sealed record RunSystemJobRequest(JobType Type);
 
@@ -188,7 +186,12 @@ public sealed record JobDto(
     DateTimeOffset? CompletedAt,
     bool CancelRequested,
     string? Error,
-    IReadOnlyList<JobItemResultDto> Items);
+    IReadOnlyList<JobItemResultDto> Items,
+
+    /// <summary>Cross-agent restore only: the agent whose repository the snapshot is read from (this job runs on
+    /// <see cref="AgentId"/>).</summary>
+    Guid? SourceAgentId = null,
+    string? SourceAgentName = null);
 
 public sealed record RunDto(
     Guid Id,
@@ -282,8 +285,14 @@ public sealed record CreateRestoreRequest
     /// <summary>PostgreSQL snapshot only: also <c>pg_restore</c> into this new database.</summary>
     public string? NewDatabase { get; init; }
 
-    /// <summary>Agent connection to create the new database on. Required when <see cref="NewDatabase"/> is set.</summary>
+    /// <summary>Agent connection to create the new database on. Required when <see cref="NewDatabase"/> is set.
+    /// It belongs to <see cref="TargetAgentId"/> when that is set.</summary>
     public Guid? ConnectionId { get; init; }
+
+    /// <summary>Agent that runs the restore. Null (or the route agent): the snapshot's own agent. Another agent is a
+    /// cross-agent restore (disaster recovery): Owner only, the target must be Active and up to date, and the
+    /// snapshot's agent may be in any state.</summary>
+    public Guid? TargetAgentId { get; init; }
 }
 
 /// <param name="Bound">False while the invitation has not been used for a first sign-in.</param>

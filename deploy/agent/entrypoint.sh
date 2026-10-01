@@ -57,10 +57,17 @@ bootstrap() {
             '{name: "local-s3", endpoint: $e, bucket: $b, region: $r}')" | jq -r .id)
     fi
 
+    # The S3 key lives in the secret vault, shared by every dev agent that points at it.
+    s3secret=$(api GET /secrets | jq -r '.[] | select(.name == "local-s3") | .id')
+    if [ -z "$s3secret" ]; then
+        s3secret=$(api POST /secrets -d "$(jq -n --arg ak "$S3_ACCESS_KEY" --arg sk "$S3_SECRET_KEY" \
+            '{name: "local-s3", type: "S3", accessKeyId: $ak, value: $sk}')" | jq -r .id)
+    fi
+
     agent=$(api GET /agents | jq -r --arg n "$AGENT_NAME" '.[] | select(.name == $n) | .id')
     if [ -z "$agent" ]; then
-        agent=$(api POST /agents -d "$(jq -n --arg n "$AGENT_NAME" --arg s "$storage" --arg ak "$S3_ACCESS_KEY" --arg sk "$S3_SECRET_KEY" \
-            '{name: $n, storageTargetId: $s, storagePrefix: ("agents/" + $n), s3AccessKeyId: $ak, s3SecretAccessKey: $sk}')" | jq -r .id)
+        agent=$(api POST /agents -d "$(jq -n --arg n "$AGENT_NAME" --arg s "$storage" --arg k "$s3secret" \
+            '{name: $n, storageTargetId: $s, storagePrefix: ("agents/" + $n), s3SecretId: $k}')" | jq -r .id)
     fi
 
     token=$(api POST "/agents/$agent/enrollment-tokens" | jq -r .token)
@@ -68,11 +75,16 @@ bootstrap() {
 
     sources='[{"type": "directory", "sourceId": "sample", "paths": ["'"$SAMPLE_DIR"'"]}]'
     if [ -n "${PG_HOST:-}" ]; then
-        # The password is escrowed server-side (agent_secret) and handed to the agent per job: it is never set
+        # The password is a vault secret (escrowed server-side) handed to the agent per job: it is never set
         # on the VM (no "dupli-agent secret set" any more).
+        pgsecret=$(api GET /secrets | jq -r '.[] | select(.name == "pg-sample") | .id')
+        if [ -z "$pgsecret" ]; then
+            pgsecret=$(api POST /secrets -d "$(jq -n --arg pw "$PG_PASSWORD" \
+                '{name: "pg-sample", type: "Postgres", value: $pw}')" | jq -r .id)
+        fi
         connection=$(api POST "/agents/$agent/connections" -d "$(jq -n --arg h "$PG_HOST" --argjson p "${PG_PORT:-5432}" \
-            --arg u "${PG_USER:-postgres}" --arg b "$PG_BIN" --arg pw "$PG_PASSWORD" \
-            '{name: "pg-sample", host: $h, port: $p, username: $u, passwordSecret: "pg-sample", binDirectory: $b, password: $pw}')" | jq -r .id)
+            --arg u "${PG_USER:-postgres}" --arg b "$PG_BIN" --arg k "$pgsecret" \
+            '{name: "pg-sample", host: $h, port: $p, username: $u, binDirectory: $b, passwordSecretId: $k}')" | jq -r .id)
         sources=$(echo "$sources" | jq --arg c "$connection" \
             '. + [{type: "postgres", sourceId: "pg", connectionId: $c, excludeDatabases: ["dupli"]}]')
     fi

@@ -19,6 +19,7 @@ public static class AgentApi
 {
     private const int MaxLogEntries = 1000;
     private const int MaxLogMessageLength = 8192;
+    private const int MaxCapabilities = 32;
 
     public static void MapAgentApi(this IEndpointRouteBuilder app)
     {
@@ -95,9 +96,7 @@ public static class AgentApi
             agent.LastUpdateAt = lastUpdate.At;
         }
         agent.ResticUpdateError = request.ResticUpdateError;
-        // Null means an agent too old to report it: leave whatever version we last recorded as applied.
-        if (request.StorageCredentialsVersion is { } appliedCredentials)
-            agent.S3CredentialsAppliedVersion = appliedCredentials;
+        agent.Capabilities = request.Capabilities.Where(c => !string.IsNullOrWhiteSpace(c) && c.Length <= 64).Select(c => c.Trim()).Distinct().Take(MaxCapabilities).ToList();
 
         var (desiredAgent, desiredRestic) = await resolver.ResolveAsync(agent, ct);
         agent.OutdatedSince = desiredAgent is not null && agent.Version != desiredAgent.Version
@@ -112,7 +111,6 @@ public static class AgentApi
             PollIntervalSeconds = options.Value.Agents.PollIntervalSeconds,
             DesiredAgent = desiredAgent is null ? null : ReleaseMirror.ToManifest(desiredAgent, publicBaseUrl),
             DesiredRestic = desiredRestic is null ? null : ReleaseMirror.ToManifest(desiredRestic, publicBaseUrl),
-            StorageCredentialsVersion = agent.S3CredentialsVersion,
         };
     }
 

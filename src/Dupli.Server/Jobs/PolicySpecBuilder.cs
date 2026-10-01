@@ -65,7 +65,7 @@ public static class PolicySpecBuilder
             Host = connection.Host,
             Port = connection.Port,
             Username = connection.Username,
-            PasswordSecret = connection.PasswordSecret,
+            PasswordSecret = connection.PasswordSecretId?.ToString() ?? "",
             BinDirectory = connection.BinDirectory,
             DatabaseSelection = pg.DatabaseSelection,
             ExcludeDatabases = pg.ExcludeDatabases,

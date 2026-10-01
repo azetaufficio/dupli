@@ -20,6 +20,7 @@ using Dupli.Server.Api;
 using Dupli.Server.Auth;
 using Dupli.Server.Configuration;
 using Dupli.Server.Domain.Jobs;
+using Dupli.Server.Domain.Secrets;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Microsoft.AspNetCore.Hosting;
@@ -101,10 +102,11 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
         // Operator: storage target, pending agent with its S3 key, enrollment token, policy.
         var storage = await Read<StorageTargetDto>(await admin.PostAsJsonAsync("/api/admin/storage-targets",
             new CreateStorageTargetRequest("rustfs", S3Endpoint, "backups", "us-east-1"), DupliJson.Options));
+        var s3Secret = await CreateSecretAsync(admin, "it S3", SecretType.S3, S3AccessKey, S3SecretKey);
         var agent = await Read<AgentDto>(await admin.PostAsJsonAsync("/api/admin/agents", new CreateAgentRequest
         {
             Name = "vm-it", StorageTargetId = storage.Id, StoragePrefix = "agents/vm-it",
-            S3AccessKeyId = S3AccessKey, S3SecretAccessKey = S3SecretKey, RepositoryPassword = RepositoryPassword,
+            S3SecretId = s3Secret.Id, RepositoryPassword = RepositoryPassword,
         }, DupliJson.Options));
         var token = await Read<EnrollmentTokenDto>(await admin.PostAsync($"/api/admin/agents/{agent.Id}/enrollment-tokens", null));
 
@@ -322,15 +324,73 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// A wrong key is rejected (422, a real read-only restic listing against RustFS); the right key is accepted
-    /// and versioned; the very next job already gets it from <c>JobCredentialsService</c> (no heartbeat-driven
-    /// fetch, no local secret store write) and succeeds.
+    /// Disaster recovery: agent A backs up and is then archived (its VM is gone); the Owner restores A's snapshot
+    /// onto agent B, which opens A's repository with the key and location it is handed for that one job and writes
+    /// the files into its own directory. B's own (never used) repository is not touched.
+    /// </summary>
+    [Fact]
+    public async Task Owner_restores_the_snapshot_of_an_archived_agent_onto_another_agent()
+    {
+        var admin = _server.CreateClient();
+        admin.DefaultRequestHeaders.Add(AuthConstants.AdminKeyHeader, AdminKey);
+        var (sourceId, sourcePaths, sourceSecrets, sourceConfig) = await EnrollAgentAsync(admin, "vm-dr-src");
+        var (targetId, targetPaths, targetSecrets, targetConfig) = await EnrollAgentAsync(admin, "vm-dr-dst");
+
+        var data = Directory.CreateDirectory(Path.Combine(_root, "dr-data")).FullName;
+        Directory.CreateDirectory(Path.Combine(data, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(data, "a.txt"), "top");
+        await File.WriteAllTextAsync(Path.Combine(data, "sub", "b.txt"), "nested");
+        var policy = await Read<PolicyDto>(await admin.PostAsJsonAsync($"/api/admin/agents/{sourceId}/policies", new PolicyRequest
+        {
+            Name = "files", Cron = "0 2 * * *",
+            Sources = [new PolicyDirectorySourceDto { SourceId = "data", Paths = [data] }],
+        }, DupliJson.Options));
+        var (sourceLoop, _, _) = CreateAgent(sourcePaths, sourceConfig, sourceSecrets);
+        await Read<JobDto>(await admin.PostAsync($"/api/admin/policies/{policy.Id}/run", null));
+        await sourceLoop.RunOnceAsync(CancellationToken.None);
+
+        // The target reports what it can do with its heartbeat; the source's VM "dies" and the agent is archived.
+        var (targetLoop, _, _) = CreateAgent(targetPaths, targetConfig, targetSecrets);
+        await targetLoop.HeartbeatAsync(CancellationToken.None);
+        Assert.Contains(AgentCapabilities.RestoreLocation, (await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{targetId}"))).Capabilities);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, (await admin.PostAsync($"/api/admin/agents/{sourceId}/archive", null)).StatusCode);
+
+        // Still browsable by the server; restorable only elsewhere.
+        var snapshot = Assert.Single(await Read<List<SnapshotDto>>(await admin.GetAsync($"/api/admin/agents/{sourceId}/snapshots")));
+        var root = Assert.Single(snapshot.Paths);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"/api/admin/agents/{sourceId}/restores",
+            new CreateRestoreRequest { SnapshotId = snapshot.Id }, DupliJson.Options)).StatusCode);
+
+        var target = Path.Combine(_root, "dr-restored");
+        var restore = await Read<JobDto>(await admin.PostAsJsonAsync($"/api/admin/agents/{sourceId}/restores",
+            new CreateRestoreRequest { SnapshotId = snapshot.Id, Includes = [root + "/sub"], TargetDirectory = target, TargetAgentId = targetId },
+            DupliJson.Options));
+        Assert.Equal(targetId, restore.AgentId);
+        Assert.Equal(sourceId, restore.SourceAgentId);
+        await targetLoop.RunOnceAsync(CancellationToken.None);
+
+        var done = await Read<JobDto>(await admin.GetAsync($"/api/admin/jobs/{restore.Id}"));
+        Assert.True(done.State == JobState.Succeeded, done.Error);
+        Assert.Equal(target, Assert.Single(done.Items).Location);
+        var restoredRoot = Path.Combine(target, root.TrimStart('/'));
+        Assert.Equal("nested", await File.ReadAllTextAsync(Path.Combine(restoredRoot, "sub", "b.txt")));
+        Assert.False(File.Exists(Path.Combine(restoredRoot, "a.txt")));
+
+        // The source's key and location were used for that job only: nothing was stored on the target.
+        Assert.Equal([SecretNames.AgentSecret], targetSecrets.Names());
+    }
+
+    /// <summary>
+    /// A secret rotation with a wrong key is rejected (400, a real read-only restic listing against RustFS per
+    /// agent using it) and saves nothing; the right key is accepted; switching the agent to another secret is
+    /// verified the same way (422); the very next job already gets the current key from
+    /// <c>JobCredentialsService</c> (no heartbeat-driven fetch, no local secret store write) and succeeds.
     /// Note: RustFS in this harness has a single access key, so "the new key" is the same value as the old one;
     /// what this proves is the protocol end to end and that a job started after the rotation re-reads the
     /// current secrets (JobExecutor no longer captures a fixed RepositoryTarget at process startup).
     /// </summary>
     [Fact]
-    public async Task Owner_rotates_the_agents_S3_key_and_the_next_backup_succeeds_with_no_local_write()
+    public async Task Owner_rotates_the_agents_S3_secret_and_the_next_backup_succeeds_with_no_local_write()
     {
         var admin = _server.CreateClient();
         admin.DefaultRequestHeaders.Add(AuthConstants.AdminKeyHeader, AdminKey);
@@ -350,16 +410,27 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
         await loop.RunOnceAsync(CancellationToken.None);
         Assert.Equal(JobState.Succeeded, (await Read<JobDto>(await admin.GetAsync($"/api/admin/jobs/{firstJob.Id}"))).State);
 
-        var rejected = await admin.PutAsJsonAsync($"/api/admin/agents/{agentId}/storage-credentials",
-            new UpdateAgentStorageCredentialsRequest { AccessKeyId = S3AccessKey, SecretAccessKey = "wrong-secret" }, DupliJson.Options);
-        Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
-        Assert.Equal(1, (await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{agentId}"))).S3CredentialsVersion);
+        var s3Secret = Assert.Single(await Read<List<SecretDto>>(await admin.GetAsync("/api/admin/secrets")));
+        var rejected = await admin.PutAsJsonAsync($"/api/admin/secrets/{s3Secret.Id}",
+            new UpdateSecretRequest { Name = s3Secret.Name, Value = "wrong-secret" }, DupliJson.Options);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Contains("vm-rotate", await rejected.Content.ReadAsStringAsync());
 
-        var accepted = await admin.PutAsJsonAsync($"/api/admin/agents/{agentId}/storage-credentials",
-            new UpdateAgentStorageCredentialsRequest { AccessKeyId = S3AccessKey, SecretAccessKey = S3SecretKey }, DupliJson.Options);
-        Assert.Equal(System.Net.HttpStatusCode.NoContent, accepted.StatusCode);
-        var afterUpdate = await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{agentId}"));
-        Assert.Equal(2, afterUpdate.S3CredentialsVersion);
+        var accepted = await admin.PutAsJsonAsync($"/api/admin/secrets/{s3Secret.Id}",
+            new UpdateSecretRequest { Name = s3Secret.Name, Value = S3SecretKey }, DupliJson.Options);
+        Assert.Equal(System.Net.HttpStatusCode.OK, accepted.StatusCode);
+
+        var wrongSecret = await CreateSecretAsync(admin, "wrong S3", SecretType.S3, S3AccessKey, "wrong-secret");
+        var switchRejected = await admin.PutAsJsonAsync($"/api/admin/agents/{agentId}/storage-credentials",
+            new UpdateAgentStorageCredentialsRequest { S3SecretId = wrongSecret.Id }, DupliJson.Options);
+        Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, switchRejected.StatusCode);
+        Assert.Equal(s3Secret.Id, (await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{agentId}"))).S3SecretId);
+
+        var goodSecret = await CreateSecretAsync(admin, "good S3", SecretType.S3, S3AccessKey, S3SecretKey);
+        var switched = await admin.PutAsJsonAsync($"/api/admin/agents/{agentId}/storage-credentials",
+            new UpdateAgentStorageCredentialsRequest { S3SecretId = goodSecret.Id }, DupliJson.Options);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, switched.StatusCode);
+        Assert.Equal(goodSecret.Id, (await Read<AgentDto>(await admin.GetAsync($"/api/admin/agents/{agentId}"))).S3SecretId);
 
         // No heartbeat-driven fetch any more: the very next job's credentials already carry the new key.
         var job = await Read<JobDto>(await admin.PostAsync($"/api/admin/policies/{policy.Id}/run", null));
@@ -372,7 +443,7 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// PostgreSQL password set through the admin API (<c>PgConnectionRequest.Password</c>, escrowed server-side)
+    /// PostgreSQL password chosen from the vault (<c>PgConnectionRequest.PasswordSecretId</c>, escrowed server-side)
     /// instead of <c>dupli-agent secret set</c>: the agent fetches it with the job's credentials and never
     /// writes it to its local secret store.
     /// </summary>
@@ -389,6 +460,7 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
         await pg.StartAsync();
         var cs = new Npgsql.NpgsqlConnectionStringBuilder(pg.GetConnectionString());
 
+        var pgSecret = await CreateSecretAsync(admin, "pg-it password", SecretType.Postgres, null, "s3kr3t-pg");
         var connection = await Read<PgConnectionDto>(await admin.PostAsJsonAsync($"/api/admin/agents/{agentId}/connections", new PgConnectionRequest
         {
             Name = "pg-it",
@@ -396,9 +468,9 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
             Port = cs.Port,
             Username = cs.Username!,
             BinDirectory = PgBin,
-            Password = "s3kr3t-pg",
+            PasswordSecretId = pgSecret.Id,
         }, DupliJson.Options));
-        Assert.True(connection.PasswordSet);
+        Assert.Equal(pgSecret.Id, connection.PasswordSecretId);
 
         var policy = await Read<PolicyDto>(await admin.PostAsJsonAsync($"/api/admin/agents/{agentId}/policies", new PolicyRequest
         {
@@ -422,10 +494,11 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
     {
         var storage = await Read<StorageTargetDto>(await admin.PostAsJsonAsync("/api/admin/storage-targets",
             new CreateStorageTargetRequest("rustfs-" + name, S3Endpoint, "backups", "us-east-1"), DupliJson.Options));
+        var s3Secret = await CreateSecretAsync(admin, "S3 " + name, SecretType.S3, S3AccessKey, S3SecretKey);
         var agent = await Read<AgentDto>(await admin.PostAsJsonAsync("/api/admin/agents", new CreateAgentRequest
         {
             Name = name, StorageTargetId = storage.Id, StoragePrefix = "agents/" + name,
-            S3AccessKeyId = S3AccessKey, S3SecretAccessKey = S3SecretKey, RepositoryPassword = RepositoryPassword,
+            S3SecretId = s3Secret.Id, RepositoryPassword = RepositoryPassword,
         }, DupliJson.Options));
         var token = await Read<EnrollmentTokenDto>(await admin.PostAsync($"/api/admin/agents/{agent.Id}/enrollment-tokens", null));
 
@@ -494,6 +567,10 @@ public sealed class AgentServerEndToEndTests : IAsyncLifetime
             Sha256 = sha,
         };
     }
+
+    private static async Task<SecretDto> CreateSecretAsync(HttpClient admin, string name, SecretType type, string? accessKeyId, string value) =>
+        await Read<SecretDto>(await admin.PostAsJsonAsync("/api/admin/secrets",
+            new CreateSecretRequest { Name = name, Type = type, AccessKeyId = accessKeyId, Value = value }, DupliJson.Options));
 
     private static async Task<T> Read<T>(HttpResponseMessage response)
     {

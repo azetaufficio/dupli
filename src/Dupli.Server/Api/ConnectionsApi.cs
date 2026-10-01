@@ -3,8 +3,8 @@ using Dupli.Contracts;
 using Dupli.Server.Auth;
 using Dupli.Server.Domain.Agents;
 using Dupli.Server.Domain.Policies;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Infrastructure.Database;
-using Dupli.Server.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dupli.Server.Api;
@@ -24,17 +24,16 @@ public static class ConnectionsApi
     private static async Task<IEnumerable<PgConnectionDto>> ListAsync(Guid id, DupliDbContext db, CancellationToken ct)
     {
         var connections = await db.PgConnections.AsNoTracking().Where(c => c.AgentId == id).OrderBy(c => c.Name).ToListAsync(ct);
-        var secretNames = (await db.AgentSecrets.AsNoTracking().Where(s => s.AgentId == id).Select(s => s.Name).ToListAsync(ct))
-            .ToHashSet(StringComparer.Ordinal);
-        return connections.Select(c => ToDto(c, secretNames.Contains(c.PasswordSecret)));
+        var names = await SecretNamesAsync(db, connections, ct);
+        return connections.Select(c => ToDto(c, names));
     }
 
-    private static async Task<IResult> CreateAsync(
-        Guid id, PgConnectionRequest request, DupliDbContext db, SecretProtector protector, TimeProvider time, CancellationToken ct)
+    private static async Task<IResult> CreateAsync(Guid id, PgConnectionRequest request, DupliDbContext db, TimeProvider time, CancellationToken ct)
     {
         Validate(request);
         if (!await db.Agents.AnyAsync(a => a.Id == id, ct))
             throw ApiException.NotFound("Agent");
+        await ValidatePasswordSecretAsync(request, db, ct);
 
         var now = time.GetUtcNow();
         var connection = new PgConnection
@@ -45,46 +44,36 @@ public static class ConnectionsApi
             Host = request.Host.Trim(),
             Port = request.Port,
             Username = request.Username.Trim(),
-            // An internal escrow key, never user-facing. Its own id, independent from the connection's,
-            // so a connection could later escrow more than one named secret (e.g. a TLS client key).
-            PasswordSecret = Guid.NewGuid().ToString("N"),
+            PasswordSecretId = request.PasswordSecretId,
             BinDirectory = string.IsNullOrWhiteSpace(request.BinDirectory) ? null : request.BinDirectory.Trim(),
             CreatedAt = now,
             UpdatedAt = now,
         };
         db.PgConnections.Add(connection);
         await AdminApi.SaveOrConflictAsync(db, "A connection with this name already exists for the agent", ct);
-
-        if (!string.IsNullOrEmpty(request.Password))
-            await SetPasswordAsync(db, id, connection.PasswordSecret, request.Password, protector, time, ct);
-        var passwordSet = await PasswordSetAsync(db, id, connection.PasswordSecret, ct);
-        return Results.Created($"/api/admin/connections/{connection.Id}", ToDto(connection, passwordSet));
+        return Results.Created($"/api/admin/connections/{connection.Id}", ToDto(connection, await SecretNamesAsync(db, [connection], ct)));
     }
 
     private static async Task<PgConnectionDto> GetAsync(Guid id, DupliDbContext db, CancellationToken ct)
     {
         var connection = await db.PgConnections.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct) ?? throw ApiException.NotFound("Connection");
-        var passwordSet = await PasswordSetAsync(db, connection.AgentId, connection.PasswordSecret, ct);
-        return ToDto(connection, passwordSet);
+        return ToDto(connection, await SecretNamesAsync(db, [connection], ct));
     }
 
-    private static async Task<PgConnectionDto> UpdateAsync(
-        Guid id, PgConnectionRequest request, DupliDbContext db, SecretProtector protector, TimeProvider time, CancellationToken ct)
+    private static async Task<PgConnectionDto> UpdateAsync(Guid id, PgConnectionRequest request, DupliDbContext db, TimeProvider time, CancellationToken ct)
     {
         Validate(request);
         var connection = await db.PgConnections.SingleOrDefaultAsync(c => c.Id == id, ct) ?? throw ApiException.NotFound("Connection");
+        await ValidatePasswordSecretAsync(request, db, ct);
         connection.Name = request.Name.Trim();
         connection.Host = request.Host.Trim();
         connection.Port = request.Port;
         connection.Username = request.Username.Trim();
+        connection.PasswordSecretId = request.PasswordSecretId;
         connection.BinDirectory = string.IsNullOrWhiteSpace(request.BinDirectory) ? null : request.BinDirectory.Trim();
         connection.UpdatedAt = time.GetUtcNow();
         await AdminApi.SaveOrConflictAsync(db, "A connection with this name already exists for the agent", ct);
-
-        if (!string.IsNullOrEmpty(request.Password))
-            await SetPasswordAsync(db, connection.AgentId, connection.PasswordSecret, request.Password, protector, time, ct);
-        var passwordSet = await PasswordSetAsync(db, connection.AgentId, connection.PasswordSecret, ct);
-        return ToDto(connection, passwordSet);
+        return ToDto(connection, await SecretNamesAsync(db, [connection], ct));
     }
 
     private static async Task<IResult> DeleteAsync(Guid id, DupliDbContext db, CancellationToken ct)
@@ -120,25 +109,21 @@ public static class ConnectionsApi
             throw ApiException.BadRequest("Username is required");
     }
 
-    /// <summary>Upserts the escrowed password (composite key, no native EF Core upsert).</summary>
-    private static async Task SetPasswordAsync(
-        DupliDbContext db, Guid agentId, string name, string password, SecretProtector protector, TimeProvider time, CancellationToken ct)
+    private static async Task ValidatePasswordSecretAsync(PgConnectionRequest request, DupliDbContext db, CancellationToken ct)
     {
-        var existing = await db.AgentSecrets.SingleOrDefaultAsync(s => s.AgentId == agentId && s.Name == name, ct);
-        var now = time.GetUtcNow();
-        if (existing is null)
-            db.AgentSecrets.Add(new AgentSecret { AgentId = agentId, Name = name, ValueProtected = protector.Protect(password), UpdatedAt = now });
-        else
-        {
-            existing.ValueProtected = protector.Protect(password);
-            existing.UpdatedAt = now;
-        }
-        await db.SaveChangesAsync(ct);
+        if (request.PasswordSecretId is { } secretId
+            && !await db.Secrets.AnyAsync(s => s.Id == secretId && s.Type == SecretType.Postgres, ct))
+            throw ApiException.BadRequest("Unknown PostgreSQL secret");
     }
 
-    private static Task<bool> PasswordSetAsync(DupliDbContext db, Guid agentId, string name, CancellationToken ct) =>
-        db.AgentSecrets.AsNoTracking().AnyAsync(s => s.AgentId == agentId && s.Name == name, ct);
+    private static async Task<IReadOnlyDictionary<Guid, string>> SecretNamesAsync(
+        DupliDbContext db, IReadOnlyCollection<PgConnection> connections, CancellationToken ct)
+    {
+        var ids = connections.Select(c => c.PasswordSecretId).OfType<Guid>().Distinct().ToList();
+        return await db.Secrets.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+    }
 
-    private static PgConnectionDto ToDto(PgConnection c, bool passwordSet) =>
-        new(c.Id, c.AgentId, c.Name, c.Host, c.Port, c.Username, c.PasswordSecret, c.BinDirectory, c.CreatedAt, c.UpdatedAt, passwordSet);
+    private static PgConnectionDto ToDto(PgConnection c, IReadOnlyDictionary<Guid, string> secretNames) =>
+        new(c.Id, c.AgentId, c.Name, c.Host, c.Port, c.Username, c.BinDirectory, c.CreatedAt, c.UpdatedAt,
+            c.PasswordSecretId, c.PasswordSecretId is { } id ? secretNames.GetValueOrDefault(id) : null);
 }

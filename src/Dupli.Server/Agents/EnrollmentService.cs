@@ -23,8 +23,8 @@ public sealed class EnrollmentService(
     public async Task<string> CreateEnrollmentTokenAsync(Guid agentId, CancellationToken ct)
     {
         var agent = await db.Agents.FindAsync([agentId], ct) ?? throw ApiException.NotFound("Agent");
-        if (agent.Status == AgentStatus.Disabled)
-            throw ApiException.Conflict("Agent is disabled");
+        if (agent.Status is AgentStatus.Disabled or AgentStatus.Archived)
+            throw ApiException.Conflict($"Agent is {agent.Status.ToString().ToLowerInvariant()}");
 
         var token = SecretHashing.NewSecret();
         var now = time.GetUtcNow();
@@ -54,8 +54,8 @@ public sealed class EnrollmentService(
             throw ApiException.Unauthorized("Enrollment token invalid, expired or already used");
 
         var agent = await db.Agents.Include(a => a.StorageTarget).SingleAsync(a => a.Id == token.AgentId, ct);
-        if (agent.Status == AgentStatus.Disabled)
-            throw ApiException.Conflict("Agent is disabled");
+        if (agent.Status is AgentStatus.Disabled or AgentStatus.Archived)
+            throw ApiException.Conflict($"Agent is {agent.Status.ToString().ToLowerInvariant()}");
         if (agent.MachineId is not null && agent.MachineId != request.MachineId)
             throw ApiException.Conflict("Agent is bound to a different machine");
 
@@ -74,8 +74,6 @@ public sealed class EnrollmentService(
         agent.SecretHash = SecretHashing.Hash(secret);
         agent.SecretRotatedAt = now;
         agent.EnrolledAt = now;
-        // Enrollment always delivers the current S3 key: nothing to apply after the fact.
-        agent.S3CredentialsAppliedVersion = agent.S3CredentialsVersion;
         await db.SaveChangesAsync(ct);
 
         logger.LogInformation("Agent {AgentId} enrolled from {Hostname}", agent.Id, request.Hostname);

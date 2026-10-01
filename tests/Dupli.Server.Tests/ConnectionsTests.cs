@@ -1,5 +1,6 @@
 using System.Net;
 using Dupli.Server.Api;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Tests.Infrastructure;
 
 namespace Dupli.Server.Tests;
@@ -27,7 +28,7 @@ public sealed class ConnectionsTests(PostgresFixture postgres) : IAsyncLifetime
         var created = await (await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.Id}/connections", Request())).ReadAsync<PgConnectionDto>();
         Assert.Equal("postgres@localhost:5432", created.Name);
         Assert.Equal(agent.Id, created.AgentId);
-        Assert.False(created.PasswordSet); // no password on this request
+        Assert.Null(created.PasswordSecretId); // no secret chosen on this request
 
         var fetched = await (await _server.Admin().GetAsync($"/api/admin/connections/{created.Id}")).ReadAsync<PgConnectionDto>();
         Assert.Equal(created.Id, fetched.Id);
@@ -44,21 +45,36 @@ public sealed class ConnectionsTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Password_is_write_only_and_reported_only_as_a_boolean()
+    public async Task Password_is_a_vault_secret_reported_only_by_id_and_name()
     {
         var agent = await _server.CreateAgentAsync();
+        var secret = await _server.CreateSecretAsync("Main pg", SecretType.Postgres, value: "s3kr3t");
         var created = await (await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.Id}/connections",
-            Request() with { Password = "s3kr3t" })).ReadAsync<PgConnectionDto>();
-        Assert.True(created.PasswordSet);
+            Request() with { PasswordSecretId = secret.Id })).ReadAsync<PgConnectionDto>();
+        Assert.Equal(secret.Id, created.PasswordSecretId);
+        Assert.Equal("Main pg", created.PasswordSecretName);
 
         var raw = await (await _server.Admin().GetAsync($"/api/admin/agents/{agent.Id}/connections")).Content.ReadAsStringAsync();
         Assert.DoesNotContain("s3kr3t", raw);
 
-        // Updating without a password keeps the one already escrowed.
-        var updated = await (await _server.Admin().PutJsonAsync($"/api/admin/connections/{created.Id}", Request() with { Host = "db.internal" }))
+        // The connection is replaced as a whole: leaving the secret out clears it.
+        var cleared = await (await _server.Admin().PutJsonAsync($"/api/admin/connections/{created.Id}", Request() with { Host = "db.internal" }))
             .ReadAsync<PgConnectionDto>();
-        Assert.True(updated.PasswordSet);
-        Assert.Equal("db.internal", updated.Host);
+        Assert.Null(cleared.PasswordSecretId);
+        Assert.Equal("db.internal", cleared.Host);
+    }
+
+    [Fact]
+    public async Task Password_secret_must_be_an_existing_postgres_secret()
+    {
+        var agent = await _server.CreateAgentAsync();
+        var s3Secret = await _server.CreateSecretAsync("An S3 key", SecretType.S3);
+
+        var unknown = await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.Id}/connections", Request() with { PasswordSecretId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+
+        var wrongType = await _server.Admin().PostJsonAsync($"/api/admin/agents/{agent.Id}/connections", Request() with { PasswordSecretId = s3Secret.Id });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongType.StatusCode);
     }
 
     [Fact]

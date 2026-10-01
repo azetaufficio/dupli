@@ -87,10 +87,26 @@ public sealed record HeartbeatRequest
     public string? ResticUpdateError { get; init; }
 
     /// <summary>Legacy field: an agent older than the just-in-time credentials feature reports here the S3
-    /// version it last applied out of band. Current agents never set it (repository/S3 credentials are fetched
-    /// fresh with every job's <c>JobCredentialsResponse</c>), so <c>Agent.S3CredentialsAppliedVersion</c> is
-    /// simply left untouched by their heartbeats.</summary>
+    /// version it last applied out of band. The server ignores it: S3 keys now live in the secret vault and
+    /// every agent gets the live one with each job's <c>JobCredentialsResponse</c>. Kept so older agents still
+    /// deserialize against this contract.</summary>
     public int? StorageCredentialsVersion { get; init; }
+
+    /// <summary>Optional features this agent build supports (<see cref="AgentCapabilities"/>). Older agents omit
+    /// it: the server then treats them as supporting none, which is what gates features that need the agent to cooperate.</summary>
+    public IReadOnlyList<string> Capabilities { get; init; } = [];
+}
+
+/// <summary>Feature flags an agent reports in its heartbeat. A flag, rather than a version comparison, because the
+/// agent is the only one that knows what it can do (dev builds, pins and downgrades included).</summary>
+public static class AgentCapabilities
+{
+    /// <summary>A restore job may carry <c>JobRepositoryCredentialsDto.Location</c> and the agent then restores from that
+    /// repository instead of its own (cross-agent restore).</summary>
+    public const string RestoreLocation = "restore.location";
+
+    /// <summary>What this build supports.</summary>
+    public static readonly IReadOnlyList<string> Supported = [RestoreLocation];
 }
 
 public sealed record HeartbeatResponse
@@ -104,8 +120,8 @@ public sealed record HeartbeatResponse
     /// <summary>restic release the server wants this agent to use.</summary>
     public ToolManifestDto? DesiredRestic { get; init; }
 
-    /// <summary>S3 credentials version currently desired for this agent (admin-visible only: a current agent
-    /// does not act on this, it always gets the live key with the next job's <c>JobCredentialsResponse</c>).</summary>
+    /// <summary>Legacy field, constant: S3 credentials are no longer versioned (see
+    /// <see cref="HeartbeatRequest.StorageCredentialsVersion"/>). Kept so older agents still deserialize it.</summary>
     public int StorageCredentialsVersion { get; init; } = 1;
 }
 

@@ -6,7 +6,7 @@ import { TranslocoModule } from '@jsverse/transloco';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { problemMessage, SILENT_ERRORS } from '../core/http-errors.interceptor';
-import { Agent, CreateAgentRequest, StorageTarget } from '../core/models';
+import { Agent, CreateAgentRequest, Secret, StorageTarget } from '../core/models';
 import { agentUpdateStatus } from '../shared/agent-update-status';
 import { Badge } from '../shared/badge';
 import { DateTimePipe, RelativeTimePipe } from '../shared/format';
@@ -39,6 +39,14 @@ import { lookup } from '../shared/tables';
             <a routerLink="/storage">{{ 'agents.createStorageFirst' | transloco }}</a>
           </p>
         }
+        @if (secrets.value() && s3Secrets().length === 0) {
+          <p class="error-box">
+            {{ 'agents.noS3Secret' | transloco }}
+            @if (auth.isOwner()) {
+              <a routerLink="/secrets">{{ 'agents.createSecretFirst' | transloco }}</a>
+            }
+          </p>
+        }
         <form class="form" (ngSubmit)="create()" #f="ngForm">
           <div class="form-row">
             <label class="field"
@@ -65,19 +73,19 @@ import { lookup } from '../shared/tables';
             </label>
           </div>
           <div class="form-row">
-            <label class="field"
-              >{{ 'agents.form.s3AccessKeyId' | transloco }}
-              <input name="ak" [(ngModel)]="form.s3AccessKeyId" required autocomplete="off"
-            /></label>
             <label class="field">
-              {{ 'agents.form.s3SecretAccessKey' | transloco }}
-              <input
-                name="sk"
-                type="password"
-                [(ngModel)]="form.s3SecretAccessKey"
-                required
-                autocomplete="new-password"
-              />
+              {{ 'agents.form.s3Secret' | transloco }}
+              <select name="s3SecretId" [(ngModel)]="form.s3SecretId" required>
+                @for (s of s3Secrets(); track s.id) {
+                  <option [value]="s.id">{{ s.name }} ({{ s.accessKeyId }})</option>
+                }
+              </select>
+              <span class="hint">
+                {{ 'agents.form.s3SecretHint' | transloco }}
+                @if (auth.isOwner()) {
+                  <a routerLink="/secrets">{{ 'agents.form.createSecret' | transloco }}</a>
+                }
+              </span>
             </label>
             <label class="field">
               {{ 'agents.form.repositoryPassword' | transloco }}
@@ -164,6 +172,13 @@ export class AgentsPage {
     () => '/api/admin/storage-targets',
   );
   protected readonly storageNames = computed(() => lookup(this.storageTargets.value()));
+  // Readable by Operators; fetched only once the creation form is open.
+  protected readonly secrets = httpResource<Secret[]>(() =>
+    this.showForm() ? '/api/admin/secrets' : undefined,
+  );
+  protected readonly s3Secrets = computed(() =>
+    (this.secrets.value() ?? []).filter((s) => s.type === 'S3'),
+  );
 
   protected readonly showForm = signal(false);
   protected readonly saving = signal(false);
@@ -175,8 +190,7 @@ export class AgentsPage {
       name: '',
       storageTargetId: '',
       storagePrefix: '',
-      s3AccessKeyId: '',
-      s3SecretAccessKey: '',
+      s3SecretId: '',
       repositoryPassword: '',
     };
   }

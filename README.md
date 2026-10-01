@@ -13,7 +13,7 @@ Most teams running a handful of Windows VMs with PostgreSQL databases end up sti
 - **Central console**: register agents, define backup policies (folders and/or PostgreSQL instances), and see status, history and logs from one web UI.
 - **Backup engine**: [restic](https://restic.net) under the hood — deduplicated, encrypted, incremental snapshots. Folders are backed up directly; PostgreSQL databases are dumped and streamed straight into restic (no temporary files), with per-database and per-cluster ("globals") dumps discovered automatically.
 - **Any S3-compatible storage**: Wasabi, Backblaze B2, AWS S3, self-hosted RustFS/MinIO — one restic repository per VM.
-- **Restore**: browse snapshots and restore folders or databases from the web UI.
+- **Restore**: browse snapshots and restore folders or databases from the web UI. An Owner can also restore a snapshot onto a different agent (disaster recovery when the original VM is gone, even if its agent is Disabled or Archived): the target agent is handed the source repository's key and location for that one job. Retired agents can be archived (no jobs, secret revoked, repository still readable) instead of deleted; deleting an agent destroys its repository password for good.
 - **Remote agent management**: agents enroll with a one-time token, poll the server for jobs, and can be updated remotely (server-driven version rollout with automatic rollback if the new version doesn't come up healthy).
 - **Alerting & notifications**: e-mail (SMTP or Microsoft Graph/Office 365) and in-app notifications, configurable per operator and per alert type (failed backups, offline agents, outdated agents, failed updates…).
 - **Access control**: operators sign in with Microsoft Entra ID; roles are Owner, Operator and Viewer.
@@ -46,6 +46,18 @@ dupli-agent uninstall
 There is no standalone mode and no local operator commands (`backup`/`snapshots`/`restore`/`forget`/`check`/`secret set`): the agent only ever runs jobs assigned by the server, and PostgreSQL connection passwords are set from the web UI (connection form) instead of `dupli-agent secret set`.
 
 The data root is `%ProgramData%\Dupli`, and you can override it with `DUPLI_HOME`. The configuration lives in `config\agent.json`; agent versions live side by side in `versions\<ver>\` and `versions\current.json` says which one the Launcher starts. The Launcher itself is a copy in `%ProgramFiles%\Dupli\Launcher`.
+
+### Linux install
+
+On Linux `dupli-agent install` enrolls and stages the Launcher but does not register a service, and without `--home`/`DUPLI_HOME` the data root falls back to `/tmp/Dupli`, which is wiped at reboot. `deploy/agent/install-linux.sh` does the whole setup: data root in `/var/lib/dupli`, enrollment, and a `dupli-agent` systemd unit running `launch` as root.
+
+```
+sudo ./install-linux.sh --binary ./dupli-agent_X.Y.Z_linux_amd64 --server https://dupli.example.com --token <t>
+sudo ./install-linux.sh --binary ./dupli-agent_X.Y.Z_linux_amd64    # enrolled machine: repair/upgrade
+journalctl -u dupli-agent -f
+```
+
+Use `--home <dir>` for a different data root. Running it without a token on a machine already enrolled under `/tmp/Dupli` moves that enrollment into the data root, so no new token is needed.
 
 Updates: the server tells each agent, in the heartbeat response, which agent and restic release it should run (release channel `dev`/`beta`/`stable` or a pinned version). The agent downloads it while idle, checks its SHA-256 (and, with `--require-signature`, its Authenticode signature), and hands over to the Launcher. Releases are published by tagging `vX.Y.Z` (`.github/workflows/release.yml`) and registered on the server from the *Releases* page.
 

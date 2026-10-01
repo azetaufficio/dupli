@@ -36,7 +36,17 @@ export type NameLookup = Record<string, string>;
           <tbody>
             @for (job of jobs(); track job.id) {
               <tr>
-                <td class="nowrap">{{ 'jobType.' + job.type | transloco }}</td>
+                <td class="nowrap">
+                  {{ 'jobType.' + job.type | transloco }}
+                  @if (job.sourceAgentId) {
+                    <div class="muted">
+                      {{ 'tables.jobs.restoredFrom' | transloco }}
+                      <a [routerLink]="['/agents', job.sourceAgentId]">{{
+                        job.sourceAgentName ?? job.sourceAgentId
+                      }}</a>
+                    </div>
+                  }
+                </td>
                 @if (showAgent()) {
                   <td>
                     <a [routerLink]="['/agents', job.agentId]">{{ job.agentName }}</a>

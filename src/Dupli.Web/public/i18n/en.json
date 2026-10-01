@@ -20,6 +20,7 @@
       "logs": "Logs",
       "alerts": "Alerts",
       "storage": "Storage",
+      "secrets": "Secrets",
       "releases": "Releases",
       "users": "Users"
     },
@@ -171,6 +172,51 @@
       "region": "Region"
     }
   },
+  "secrets": {
+    "title": "Secrets",
+    "subtitle": "S3 keys and PostgreSQL passwords, shared by agents and connections. Values are write-only: they are never shown again once saved.",
+    "empty": "No secrets.",
+    "saved": "Secret \"{{name}}\" saved",
+    "deleted": "Secret \"{{name}}\" deleted",
+    "type": {
+      "S3": "S3 key",
+      "Postgres": "PostgreSQL password"
+    },
+    "form": {
+      "newTitle": "New secret",
+      "editTitle": "Edit secret",
+      "name": "Name",
+      "type": "Type",
+      "accessKeyId": "Access key ID",
+      "secretAccessKey": "Secret access key",
+      "password": "Password",
+      "valueHintNew": "Write-only: never shown again once saved.",
+      "valueHintEditing": "Write-only: leave empty to keep the current value.",
+      "skipVerification": "Skip verification (do not try to list the repository of every agent using this secret first)",
+      "create": "Create",
+      "notice": "Changing an S3 key checks it against the repository of every agent using it: if one fails, nothing is saved."
+    },
+    "table": {
+      "name": "Name",
+      "type": "Type",
+      "accessKeyId": "Access key ID",
+      "usedBy": "Used by",
+      "updated": "Updated",
+      "usage": "{{agents}} agent(s), {{connections}} connection(s)"
+    },
+    "actions": {
+      "usage": "Usage"
+    },
+    "usage": {
+      "none": "Not used.",
+      "agent": "Agent",
+      "connection": "Connection"
+    },
+    "confirms": {
+      "deleteTitle": "Delete secret \"{{name}}\"?",
+      "deleteBody": "The value is erased from the server. A secret still in use cannot be deleted."
+    }
+  },
   "dashboard": {
     "title": "Dashboard",
     "refreshNotice": "Refreshes every 15 seconds.",
@@ -213,12 +259,13 @@
       "storageTarget": "Storage target",
       "storagePrefix": "Storage prefix",
       "storagePrefixHint": "Path inside the bucket; the S3 key should be restricted to it.",
-      "s3AccessKeyId": "S3 access key id",
-      "s3SecretAccessKey": "S3 secret access key",
+      "s3Secret": "S3 secret",
+      "s3SecretHint": "Vault secret holding the S3 key; it can be shared with other agents.",
+      "createSecret": "Create a new secret",
       "repositoryPassword": "Repository password",
       "repositoryPasswordHint": "Optional: only to adopt an existing repository. Generated otherwise.",
       "submit": "Create agent",
-      "secretsNotice": "Secrets are stored encrypted on the server and delivered to the agent at enrollment."
+      "secretsNotice": "The repository password is stored encrypted on the server and delivered to the agent with each job."
     },
     "table": {
       "name": "Name",
@@ -228,7 +275,9 @@
       "storage": "Storage",
       "lastHeartbeat": "Last heartbeat",
       "enrolled": "Enrolled"
-    }
+    },
+    "noS3Secret": "No S3 secret yet.",
+    "createSecretFirst": "Create one first."
   },
   "releases": {
     "title": "Releases",
@@ -359,7 +408,8 @@
       "generateToken": "Generate enrollment token",
       "reEnable": "Re-enable",
       "deleteAgent": "Delete agent",
-      "disable": "Disable"
+      "disable": "Disable",
+      "archive": "Archive"
     },
     "systemJobs": {
       "RestartAgent": {
@@ -387,9 +437,10 @@
       "done": "Done"
     },
     "deleteForm": {
-      "hint": "Removes {{name}} and all its policies, jobs, history, logs, alerts, connections and notifications. The repository in the bucket is <strong>not</strong> deleted from the storage provider.",
+      "hint": "Removes {{name}} and all its policies, jobs, history, logs, alerts, connections and notifications. The repository files in the bucket are <strong>not</strong> deleted from the storage provider.",
       "confirmPrompt": "Type \"{{name}}\" to confirm",
-      "deletePermanently": "Delete permanently"
+      "deletePermanently": "Delete permanently",
+      "passwordLost": "<strong>Irreversible:</strong> the restic repository password of this agent is stored only on this server and is deleted with it. The repository left in the bucket becomes unreadable forever: no snapshot can be browsed or restored, not even onto another agent."
     },
     "facts": {
       "hostname": "Hostname",
@@ -404,22 +455,15 @@
     },
     "repository": {
       "title": "Repository",
-      "updateCredentials": "Update credentials",
       "endpointBucket": "Endpoint / bucket",
       "prefix": "Prefix",
       "accessKeyId": "Access key ID",
-      "credentialsStatus": "Credentials status",
-      "updatedAt": "— updated {{date}}"
+      "changeSecret": "Change S3 secret",
+      "s3Secret": "S3 secret"
     },
     "credentialsForm": {
-      "secretAccessKey": "Secret access key",
-      "skipVerification": "Skip verification (do not try to list the repository with the new key first)",
-      "revokeHint": "Revoke the old key with the storage provider only once the status above reads \"{{status}}\"."
-    },
-    "status": {
-      "applied": "Applied by the agent",
-      "tooOldForCredentials": "Agent too old for automatic credential updates",
-      "waitingForAgent": "Waiting for the agent to apply them"
+      "secretHint": "Rotate the key itself from the Secrets page: it applies to every agent using the secret.",
+      "skipVerification": "Skip verification (do not try to list the repository with the new key first)"
     },
     "tabs": {
       "policies": "Policies",
@@ -457,10 +501,7 @@
       "newTitle": "New connection",
       "binDirectory": "pg_dump directory",
       "binDirectoryHint": "Optional. Auto-detected from the registry when empty.",
-      "passwordSet": "Set",
       "passwordMissing": "Missing",
-      "passwordHintEditing": "Write-only: leave empty to keep the current password.",
-      "passwordHintNew": "Write-only: never shown again once saved.",
       "saveChanges": "Save changes",
       "addConnection": "Add connection",
       "empty": "No PostgreSQL connections. Add one, then reference it from a policy source.",
@@ -471,7 +512,9 @@
         "username": "Username",
         "password": "Password",
         "pgDumpDir": "pg_dump dir"
-      }
+      },
+      "noSecret": "No password",
+      "passwordHint": "Choose a PostgreSQL secret from the vault."
     },
     "restoreTestsTab": {
       "empty": "No restore test yet. They run weekly, or use \"Run restore test\".",
@@ -517,7 +560,8 @@
       "connectionSaved": "Connection \"{{name}}\" saved",
       "connectionDeleted": "Connection deleted",
       "settingsSaved": "Update settings saved",
-      "credentialsUpdated": "Storage credentials updated"
+      "credentialsUpdated": "Storage secret updated",
+      "agentArchived": "{{name}} archived"
     },
     "confirms": {
       "disableAgentTitle": "Disable {{name}}?",
@@ -528,8 +572,11 @@
       "cancelJobBody": "{{type}} job will be cancelled.",
       "cancelJobConfirm": "Cancel job",
       "deleteConnectionTitle": "Delete connection \"{{name}}\"?",
-      "deleteConnectionBody": "Fails if a policy source still uses it for PostgreSQL backups."
-    }
+      "deleteConnectionBody": "Fails if a policy source still uses it for PostgreSQL backups.",
+      "archiveAgentTitle": "Archive {{name}}?",
+      "archiveAgentBody": "The agent can no longer authenticate, its pending jobs are cancelled and nothing is scheduled for it again. Its snapshots stay readable and can be restored onto another agent. Refused while a job is running."
+    },
+    "archivedNotice": "This agent is archived: it runs no jobs and cannot connect. Its snapshots can still be browsed and restored onto another agent."
   },
   "status": {
     "Succeeded": "Succeeded",
@@ -557,7 +604,8 @@
     "Update available": "Update available",
     "Update failed": "Update failed",
     "No launcher": "No launcher",
-    "Invited": "Invited"
+    "Invited": "Invited",
+    "Archived": "Archived"
   },
   "operatorUsers": {
     "invite": {
@@ -610,7 +658,8 @@
       "scheduled": "Scheduled",
       "duration": "Duration",
       "error": "Error",
-      "cancelling": "cancelling…"
+      "cancelling": "cancelling…",
+      "restoredFrom": "from"
     },
     "items": {
       "empty": "No item results.",
@@ -709,7 +758,12 @@
       "selectConnection": "Select a connection…",
       "newDatabaseName": "New database name",
       "newDatabaseHint": "Created on {{connection}}; the restore fails if it already exists.",
-      "confirmNameLabel": "Type the name again to confirm"
+      "confirmNameLabel": "Type the name again to confirm",
+      "targetAgent": "Restore on agent",
+      "targetAgentOutdated": "update the agent first",
+      "noTargetAgent": "No active agent can run the restore.",
+      "crossAgentHint": "{{target}} reads the repository of {{source}} with its credentials, for this job only. Directory and database below refer to {{target}}. Paths of a Windows snapshot are restored under the target directory (drive C: becomes the folder C).",
+      "sameAgentHint": "Pick another agent to restore this snapshot there (e.g. when the original VM is gone)."
     },
     "cannotReadRepository": "Cannot read the repository: {{error}}",
     "cannotReadFolder": "Cannot read this folder: {{error}}",
@@ -719,7 +773,8 @@
       "items": "{{count}} item(s)",
       "message": "Restores {{what}} of {{shortId}} to {{where}} on the VM.",
       "andDatabase": " Then creates database \"{{newDatabase}}\" and loads the dump into it.",
-      "title": "Restore?"
+      "title": "Restore?",
+      "messageCross": "Restores {{what}} of {{shortId}} from the repository of {{source}} to {{where}} on {{target}}."
     },
     "restoreQueued": "Restore queued: the agent picks it up at its next poll"
   }

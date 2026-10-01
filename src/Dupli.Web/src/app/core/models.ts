@@ -1,7 +1,7 @@
 // Mirrors of the server admin DTOs (src/Dupli.Server/Api/AdminDtos.cs and Dupli.Contracts).
 // JSON uses camelCase property names and string enums.
 
-export type AgentStatus = 'Pending' | 'Active' | 'Disabled';
+export type AgentStatus = 'Pending' | 'Active' | 'Disabled' | 'Archived';
 export type JobType =
   | 'Backup'
   | 'Restore'
@@ -140,10 +140,12 @@ export interface Agent {
   lastUpdateError: string | null;
   lastUpdateAt: string | null;
   resticUpdateError: string | null;
+  /** The vault secret holding the agent's S3 key. Only the key id is ever returned, never the secret. */
+  s3SecretId: string;
+  s3SecretName: string;
   s3AccessKeyId: string;
-  s3CredentialsVersion: number;
-  s3CredentialsAppliedVersion: number | null;
-  s3CredentialsUpdatedAt: string | null;
+  /** Optional features the agent reported; `restore.location` = can be the target of a cross-agent restore. */
+  capabilities: string[];
 }
 
 export interface UpdateAgentSettingsRequest {
@@ -153,8 +155,7 @@ export interface UpdateAgentSettingsRequest {
 }
 
 export interface UpdateAgentStorageCredentialsRequest {
-  accessKeyId: string;
-  secretAccessKey: string;
+  s3SecretId: string;
   skipVerification: boolean;
 }
 
@@ -162,8 +163,7 @@ export interface CreateAgentRequest {
   name: string;
   storageTargetId: string;
   storagePrefix: string;
-  s3AccessKeyId: string;
-  s3SecretAccessKey: string;
+  s3SecretId: string;
   repositoryPassword?: string | null;
 }
 
@@ -240,12 +240,12 @@ export interface PgConnection {
   host: string;
   port: number;
   username: string;
-  passwordSecret: string;
   binDirectory: string | null;
   createdAt: string;
   updatedAt: string;
-  /** Whether a password is currently escrowed under `passwordSecret`. The value itself is never returned. */
-  passwordSet: boolean;
+  /** The vault secret holding the password, if one is chosen. The value itself is never returned. */
+  passwordSecretId: string | null;
+  passwordSecretName: string | null;
 }
 
 export interface PgConnectionRequest {
@@ -254,8 +254,47 @@ export interface PgConnectionRequest {
   port: number;
   username: string;
   binDirectory: string | null;
-  /** Write-only: set to replace the escrowed password. Omit to leave it unchanged. */
-  password?: string;
+  /** A vault secret of type Postgres; null for a connection without a password. */
+  passwordSecretId: string | null;
+}
+
+export type SecretType = 'S3' | 'Postgres';
+
+export const SECRET_TYPES: SecretType[] = ['S3', 'Postgres'];
+
+/** A vault secret. The value is write-only: it is never returned. */
+export interface Secret {
+  id: string;
+  name: string;
+  type: SecretType;
+  /** S3 only (not a secret). */
+  accessKeyId: string | null;
+  agentCount: number;
+  connectionCount: number;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface CreateSecretRequest {
+  name: string;
+  type: SecretType;
+  accessKeyId: string | null;
+  value: string;
+}
+
+/** Absent `value` / `accessKeyId` keep the stored ones. */
+export interface UpdateSecretRequest {
+  name: string;
+  accessKeyId: string | null;
+  value: string | null;
+  skipVerification: boolean;
+}
+
+export interface SecretUsage {
+  agents: { id: string; name: string }[];
+  connections: { id: string; name: string; agentId: string; agentName: string }[];
 }
 
 export interface PolicyRequest {
@@ -304,6 +343,9 @@ export interface Job {
   cancelRequested: boolean;
   error: string | null;
   items: JobItemResult[];
+  /** Cross-agent restore only: the agent whose repository the snapshot is read from. */
+  sourceAgentId: string | null;
+  sourceAgentName: string | null;
 }
 
 export interface Run {
@@ -421,8 +463,14 @@ export interface CreateRestoreRequest {
   includes: string[];
   targetDirectory: string | null;
   newDatabase: string | null;
+  /** Belongs to `targetAgentId` when set. */
   connectionId: string | null;
+  /** Agent that runs the restore; null = the snapshot's own agent. Another agent: Owner only. */
+  targetAgentId?: string | null;
 }
+
+/** Agent capability needed to be the target of a cross-agent restore. */
+export const RESTORE_LOCATION_CAPABILITY = 'restore.location';
 
 export type NotificationEvent = 'Opened' | 'Resolved';
 

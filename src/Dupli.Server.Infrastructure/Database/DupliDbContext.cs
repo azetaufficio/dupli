@@ -3,6 +3,7 @@ using Dupli.Server.Domain.Jobs;
 using Dupli.Server.Domain.Monitoring;
 using Dupli.Server.Domain.Operators;
 using Dupli.Server.Domain.Policies;
+using Dupli.Server.Domain.Secrets;
 using Dupli.Server.Domain.Tools;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,7 +19,7 @@ public sealed class DupliDbContext(DbContextOptions<DupliDbContext> options) : D
     public DbSet<EnrollmentToken> EnrollmentTokens => Set<EnrollmentToken>();
     public DbSet<StorageTarget> StorageTargets => Set<StorageTarget>();
     public DbSet<PgConnection> PgConnections => Set<PgConnection>();
-    public DbSet<AgentSecret> AgentSecrets => Set<AgentSecret>();
+    public DbSet<Secret> Secrets => Set<Secret>();
     public DbSet<BackupPolicy> Policies => Set<BackupPolicy>();
     public DbSet<BackupSource> Sources => Set<BackupSource>();
     public DbSet<Job> Jobs => Set<Job>();
@@ -38,14 +39,9 @@ public sealed class DupliDbContext(DbContextOptions<DupliDbContext> options) : D
         {
             e.ToTable("agent");
             e.Property(x => x.Status).HasConversion<string>();
-            e.Property(x => x.S3AccessKeyId).HasColumnName("s3_access_key_id");
-            e.Property(x => x.S3SecretKeyProtected).HasColumnName("s3_secret_key_protected");
-            // The snake_case convention does not split "S3" the way we want (e.g. "s3credentials_version"):
-            // same reason S3AccessKeyId/S3SecretKeyProtected above are spelled out too.
-            e.Property(x => x.S3CredentialsVersion).HasColumnName("s3_credentials_version");
-            e.Property(x => x.S3CredentialsAppliedVersion).HasColumnName("s3_credentials_applied_version");
-            e.Property(x => x.S3CredentialsUpdatedAt).HasColumnName("s3_credentials_updated_at");
-            e.Property(x => x.S3CredentialsUpdatedBy).HasColumnName("s3_credentials_updated_by");
+            // The snake_case convention does not split "S3" the way we want ("s3secret_id").
+            e.Property(x => x.S3SecretId).HasColumnName("s3_secret_id");
+            e.HasOne(x => x.S3Secret).WithMany().HasForeignKey(x => x.S3SecretId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.StorageTarget).WithMany().HasForeignKey(x => x.StorageTargetId);
         });
 
@@ -55,13 +51,13 @@ public sealed class DupliDbContext(DbContextOptions<DupliDbContext> options) : D
         {
             e.ToTable("pg_connection");
             e.HasOne<Agent>().WithMany().HasForeignKey(x => x.AgentId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Secret>().WithMany().HasForeignKey(x => x.PasswordSecretId).OnDelete(DeleteBehavior.Restrict);
         });
 
-        b.Entity<AgentSecret>(e =>
+        b.Entity<Secret>(e =>
         {
-            e.ToTable("agent_secret");
-            e.HasKey(x => new { x.AgentId, x.Name });
-            e.HasOne<Agent>().WithMany().HasForeignKey(x => x.AgentId).OnDelete(DeleteBehavior.Cascade);
+            e.ToTable("secret");
+            e.Property(x => x.Type).HasConversion<string>();
         });
 
         b.Entity<BackupPolicy>(e =>
