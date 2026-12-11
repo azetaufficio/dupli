@@ -174,6 +174,15 @@ public sealed class ReleaseOptions
 
     /// <summary><c>owner/repo</c> whose GitHub Releases carry agent build assets.</summary>
     public string GitHubRepository { get; set; } = "azetaufficio/dupli";
+
+    /// <summary>
+    /// Keep the agent release mirror aligned with this server's own version: when the server runs release X.Y.Z,
+    /// the agent X.Y.Z is imported from GitHub and made current (stable, or beta for a prerelease).
+    /// </summary>
+    public bool AutoSync { get; set; } = true;
+
+    /// <summary>How often the sync re-checks (it is a cheap DB check once the version is fully registered).</summary>
+    public TimeSpan AutoSyncInterval { get; set; } = TimeSpan.FromMinutes(15);
 }
 
 /// <summary>Settings of <see cref="AuthMode.Local"/>. Passwords follow NIST 800-63B: length only (10 to 128), no expiry.</summary>

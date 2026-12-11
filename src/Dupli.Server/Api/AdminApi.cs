@@ -573,21 +573,42 @@ public static class AdminApi
         ImportAgentReleaseRequest request, DupliDbContext db, TimeProvider time,
         IHttpClientFactory httpClientFactory, IOptions<DupliServerOptions> options, CancellationToken ct)
     {
-        if (!VersionPattern.IsMatch(request.Version))
+        var registered = await ImportAgentReleaseCoreAsync(
+            request.Version, request.Channel, request.MakeCurrent, skipExisting: false,
+            db, time, httpClientFactory, options.Value.Releases.GitHubRepository, ct);
+
+        if (registered.Count == 0)
+            throw ApiException.BadRequest($"No agent release assets found on GitHub for version {request.Version} (tag v{request.Version})");
+
+        return Results.Ok(registered);
+    }
+
+    /// <summary>
+    /// Shared by the admin endpoint and <c>AgentReleaseSync</c>. With <paramref name="skipExisting"/> a platform
+    /// already registered for the version is left alone instead of failing with a conflict.
+    /// </summary>
+    internal static async Task<List<ReleaseDto>> ImportAgentReleaseCoreAsync(
+        string version, string channel, bool makeCurrent, bool skipExisting,
+        DupliDbContext db, TimeProvider time, IHttpClientFactory httpClientFactory, string repo, CancellationToken ct)
+    {
+        if (!VersionPattern.IsMatch(version))
             throw ApiException.BadRequest("version must look like a semantic version (digits/dots, optional -prerelease)");
-        if (!AgentChannels.Contains(request.Channel))
+        if (!AgentChannels.Contains(channel))
             throw ApiException.BadRequest("channel must be dev, beta or stable");
 
-        var repo = options.Value.Releases.GitHubRepository;
         var client = httpClientFactory.CreateClient(GitHubClientName);
         var registered = new List<ReleaseDto>();
 
         foreach (var platform in PublishedAgentPlatforms)
         {
+            if (skipExisting && await db.Releases.AnyAsync(
+                    r => r.Product == ReleaseMirror.AgentProduct && r.Version == version && r.Platform == platform, ct))
+                continue;
+
             var fileName = platform == "windows_amd64"
-                ? $"dupli-agent_{request.Version}_{platform}.exe"
-                : $"dupli-agent_{request.Version}_{platform}";
-            var assetUrl = $"https://github.com/{repo}/releases/download/v{request.Version}/{fileName}";
+                ? $"dupli-agent_{version}_{platform}.exe"
+                : $"dupli-agent_{version}_{platform}";
+            var assetUrl = $"https://github.com/{repo}/releases/download/v{version}/{fileName}";
 
             using var shaResponse = await client.GetAsync($"{assetUrl}.sha256", ct);
             if (shaResponse.StatusCode == HttpStatusCode.NotFound)
@@ -601,16 +622,16 @@ public static class AdminApi
                 throw new InvalidOperationException($"Unexpected .sha256 content for {fileName}: '{shaContent}'");
 
             var release = await CreateReleaseCoreAsync(
-                db, time, ReleaseMirror.AgentProduct, request.Version, platform, request.Channel,
-                assetUrl, sha256, request.MakeCurrent, ct);
+                db, time, ReleaseMirror.AgentProduct, version, platform, channel,
+                assetUrl, sha256, makeCurrent, ct);
             registered.Add(ToDto(release));
         }
 
-        if (registered.Count == 0)
-            throw ApiException.BadRequest($"No agent release assets found on GitHub for version {request.Version} (tag v{request.Version})");
-
-        return Results.Ok(registered);
+        return registered;
     }
+
+    /// <summary>Platforms the release workflow publishes: what the sync considers "complete" for a version.</summary>
+    internal static IReadOnlyList<string> PublishedPlatforms => PublishedAgentPlatforms;
 
     private static async Task<IResult> MakeCurrentAsync(Guid id, DupliDbContext db, CancellationToken ct)
     {

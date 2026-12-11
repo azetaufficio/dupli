@@ -59,7 +59,7 @@ journalctl -u dupli-agent -f
 
 Use `--home <dir>` for a different data root. Running it without a token on a machine already enrolled under `/tmp/Dupli` moves that enrollment into the data root, so no new token is needed.
 
-Updates: the server tells each agent, in the heartbeat response, which agent and restic release it should run (release channel `dev`/`beta`/`stable` or a pinned version). The agent downloads it while idle, checks its SHA-256 (and, with `--require-signature`, its Authenticode signature), and hands over to the Launcher. Releases are published by tagging `vX.Y.Z` (`.github/workflows/release.yml`) and registered on the server from the *Releases* page.
+Updates: the server tells each agent, in the heartbeat response, which agent and restic release it should run (release channel `dev`/`beta`/`stable` or a pinned version). The agent downloads it while idle, checks its SHA-256 (and, with `--require-signature`, its Authenticode signature), and hands over to the Launcher. Releases are published by tagging `vX.Y.Z` (the single `.github/workflows/ci.yml` pipeline runs the release jobs after the tests); the server mirrors the agent release matching its own version automatically, other versions can be registered from the *Releases* page.
 
 ## Server
 

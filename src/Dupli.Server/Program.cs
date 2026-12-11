@@ -84,6 +84,7 @@ var runWorkers = serverOptions.RunBackgroundServices;
 builder.Services.AddPeriodicTask<JobScheduler>(sp => Opt(sp).Jobs.SchedulerInterval, runWorkers);
 builder.Services.AddPeriodicTask<JobSweeper>(sp => Opt(sp).Jobs.SchedulerInterval, runWorkers);
 builder.Services.AddPeriodicTask<AlertEvaluator>(sp => Opt(sp).Alerts.EvaluationInterval, runWorkers);
+builder.Services.AddPeriodicTask<AgentReleaseSync>(sp => Opt(sp).Releases.AutoSyncInterval, runWorkers);
 
 builder.AddDupliAuthentication(serverOptions);
 builder.Services.AddAuthentication()

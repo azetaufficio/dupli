@@ -1,7 +1,11 @@
 using System.Net;
 using Dupli.Server.Api;
 using Dupli.Server.Auth;
+using Dupli.Server.Domain.Tools;
+using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Tests.Infrastructure;
+using Dupli.Server.Tools;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -108,6 +112,51 @@ public sealed class ReleasesTests(PostgresFixture postgres) : IAsyncLifetime
         var response = await AdminClient(server).PostJsonAsync("/api/admin/releases/agent/import",
             new ImportAgentReleaseRequest("9.9.9", "stable", MakeCurrent: true));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Sync_registers_the_server_version_as_current_and_is_idempotent()
+    {
+        var version = AgentReleaseSync.ServerVersion;
+        var requests = 0;
+        using var server = FakeGitHubServer(req =>
+        {
+            requests++;
+            var url = req.RequestUri!.ToString();
+            return url.Contains($"/v{version}/") && url.EndsWith(".sha256") && !url.Contains("arm64")
+                ? ShaResponse("asset")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        await RunSyncAsync(server);
+        var first = await AgentReleasesAsync(server, version);
+        Assert.Equal(2, first.Count); // windows + linux_amd64; arm64 asset missing
+        Assert.All(first, r => Assert.True(r.IsCurrent));
+        Assert.All(first, r => Assert.Equal(version.Contains('-') ? "beta" : "stable", r.Channel));
+
+        await RunSyncAsync(server); // arm64 still missing: retried, nothing duplicated
+        Assert.Equal(2, (await AgentReleasesAsync(server, version)).Count);
+    }
+
+    [Fact]
+    public async Task Sync_does_not_fail_when_the_release_is_not_on_github_yet()
+    {
+        using var server = FakeGitHubServer(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        await RunSyncAsync(server);
+        Assert.Empty(await AgentReleasesAsync(server, AgentReleaseSync.ServerVersion));
+    }
+
+    private static async Task RunSyncAsync(WebApplicationFactory<Program> server)
+    {
+        await using var scope = server.Services.CreateAsyncScope();
+        await ActivatorUtilities.CreateInstance<AgentReleaseSync>(scope.ServiceProvider).RunOnceAsync(CancellationToken.None);
+    }
+
+    private static async Task<List<SoftwareRelease>> AgentReleasesAsync(WebApplicationFactory<Program> server, string version)
+    {
+        await using var scope = server.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<DupliDbContext>().Releases.AsNoTracking()
+            .Where(r => r.Product == ReleaseMirror.AgentProduct && r.Version == version).ToListAsync();
     }
 
     private WebApplicationFactory<Program> FakeGitHubServer(Func<HttpRequestMessage, HttpResponseMessage> respond) =>
