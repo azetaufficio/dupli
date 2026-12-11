@@ -82,7 +82,8 @@ public sealed class DupliTestServer : WebApplicationFactory<Program>
     private readonly Action<IServiceCollection>? _configureServices;
     private readonly string _dataDir = Path.Combine(Path.GetTempPath(), "dupli-tests", "server", Guid.NewGuid().ToString("N"));
 
-    public FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
+    // Truncated to the second: the database stores microseconds, so sub-microsecond ticks would not round-trip.
+    public FakeTimeProvider Time { get; } = new(new DateTimeOffset(DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, TimeSpan.Zero));
     public CapturingNotificationChannel Notifications { get; } = new();
 
     public DupliTestServer(PostgresFixture postgres, string authMode = "None", IReadOnlyDictionary<string, string?>? settings = null,
