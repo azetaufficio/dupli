@@ -28,6 +28,8 @@ public sealed class DupliDbContext(DbContextOptions<DupliDbContext> options) : D
     public DbSet<SoftwareRelease> Releases => Set<SoftwareRelease>();
     public DbSet<Alert> Alerts => Set<Alert>();
     public DbSet<OperatorUser> OperatorUsers => Set<OperatorUser>();
+    public DbSet<OperatorUserToken> OperatorUserTokens => Set<OperatorUserToken>();
+    public DbSet<OperatorRecoveryCode> OperatorRecoveryCodes => Set<OperatorRecoveryCode>();
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
     public DbSet<OperatorNotification> Notifications => Set<OperatorNotification>();
 
@@ -111,6 +113,18 @@ public sealed class DupliDbContext(DbContextOptions<DupliDbContext> options) : D
             e.Property(x => x.Role).HasConversion<string>();
             e.Ignore(x => x.IsBound);
             e.Ignore(x => x.IsActive);
+        });
+
+        b.Entity<OperatorUserToken>(e =>
+        {
+            e.ToTable("operator_user_token");
+            e.HasOne<OperatorUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<OperatorRecoveryCode>(e =>
+        {
+            e.ToTable("operator_user_recovery_code");
+            e.HasOne<OperatorUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<NotificationPreference>(e =>

@@ -11,6 +11,18 @@
     "confirm": "Confirm",
     "dismiss": "Dismiss"
   },
+  "errors": {
+    "invalid_credentials": "Wrong email or password, or the account is locked or not activated yet.",
+    "invalid_code": "That code is not valid.",
+    "mfa_expired": "The sign-in expired. Enter your email and password again.",
+    "password_too_short": "The password must be at least 10 characters long.",
+    "password_too_long": "The password must be at most 128 characters long.",
+    "password_mismatch": "The two passwords do not match.",
+    "invalid_token": "This link is not valid: it has expired, was already used, or is wrong. Ask an owner for a new one.",
+    "setup_closed": "Setup is already complete: sign in instead.",
+    "wrong_password": "The password is wrong.",
+    "local_mode_only": "This feature is only available with local sign-in."
+  },
   "app": {
     "menuToggle": "Menu",
     "nav": {
@@ -34,11 +46,12 @@
       "ariaLabel": "Account menu",
       "language": "Language",
       "settings": "Settings",
+      "account": "Account",
       "signOut": "Sign out"
     },
     "loginNotConfigured": {
       "title": "Interactive login is not configured",
-      "body": "Set <code>Dupli__Auth__Mode=EntraId</code> and the Entra ID settings on the server to use the web UI. The admin API is still available with the <code>X-Dupli-Admin-Key</code> header."
+      "body": "Set <code>Dupli__Auth__Mode=Local</code> for email and password sign-in, or <code>Dupli__Auth__Mode=EntraId</code> with the Entra ID settings, on the server to use the web UI. The admin API is still available with the <code>X-Dupli-Admin-Key</code> header."
     }
   },
   "alertKind": {
@@ -110,6 +123,94 @@
     "thisAccountNotEnabled": "This account is not enabled in Dupli.",
     "askOwner": "Ask an owner to invite you, then sign in again.",
     "signInAnotherAccount": "Sign in with another account"
+  },
+  "login": {
+    "title": "Sign in",
+    "email": "Email",
+    "password": "Password",
+    "signIn": "Sign in",
+    "forgotPassword": "Forgot your password?",
+    "done": {
+      "activated": "Your account is ready. Sign in with your new password.",
+      "reset": "Password changed. Sign in with your new password."
+    },
+    "totpPrompt": "Enter the 6-digit code from your authenticator app.",
+    "recoveryPrompt": "Enter one of your recovery codes. Each one works only once.",
+    "code": "Authentication code",
+    "recoveryCode": "Recovery code",
+    "verify": "Verify",
+    "useRecovery": "Use a recovery code",
+    "useAuthenticator": "Use the authenticator app",
+    "back": "Start over"
+  },
+  "setup": {
+    "title": "Welcome to Dupli",
+    "subtitle": "Create the first account. It will be the owner and can invite everyone else.",
+    "email": "Email",
+    "displayName": "Name (optional)",
+    "password": "Password",
+    "passwordHint": "{{min}} to {{max}} characters. A long passphrase works best.",
+    "confirmPassword": "Confirm password",
+    "submit": "Create account"
+  },
+  "activate": {
+    "titleActivation": "Activate your account",
+    "titleReset": "Choose a new password",
+    "subtitleActivation": "Set a password to finish creating your account.",
+    "subtitleReset": "Choose a new password for your account.",
+    "email": "Email",
+    "password": "Password",
+    "passwordHint": "{{min}} to {{max}} characters. A long passphrase works best.",
+    "confirmPassword": "Confirm password",
+    "submitActivation": "Activate account",
+    "submitReset": "Change password",
+    "invalidTitle": "Link not valid",
+    "backToSignIn": "Go to sign in"
+  },
+  "forgotPassword": {
+    "title": "Forgot your password?",
+    "subtitle": "Enter your email. If an account exists, you will receive a link to choose a new password.",
+    "email": "Email",
+    "submit": "Send link",
+    "sent": "If the account exists, you will receive an email with a link to choose a new password.",
+    "backToSignIn": "Back to sign in"
+  },
+  "account": {
+    "title": "Account",
+    "subtitle": "Your password and two-factor authentication.",
+    "password": {
+      "title": "Change password",
+      "current": "Current password",
+      "new": "New password",
+      "hint": "{{min}} to {{max}} characters.",
+      "confirm": "Confirm new password",
+      "submit": "Change password",
+      "changed": "Password changed"
+    },
+    "totp": {
+      "title": "Two-factor authentication",
+      "description": "Ask for a code from an authenticator app at every sign-in, on top of the password.",
+      "statusEnabled": "Enabled",
+      "statusDisabled": "Not enabled",
+      "codesLeft": "{{count}} recovery codes left",
+      "enable": "Enable",
+      "scan": "Scan this QR code with your authenticator app.",
+      "qrAlt": "QR code for the authenticator app",
+      "manualEntry": "Or enter this key by hand:",
+      "code": "Code from the app",
+      "confirm": "Confirm and enable",
+      "disable": "Disable",
+      "disabled": "Two-factor authentication disabled",
+      "regenerate": "New recovery codes",
+      "passwordPrompt": "Confirm with your password",
+      "recoveryTitle": "Recovery codes",
+      "recoveryWarning": "Keep them somewhere safe. Each code works once, and they will not be shown again.",
+      "codesSaved": "Two-factor authentication is on.",
+      "copy": "Copy",
+      "copied": "Recovery codes copied",
+      "download": "Download",
+      "done": "I have saved them"
+    }
   },
   "alerts": {
     "title": "Alerts",
@@ -612,6 +713,8 @@
       "title": "Invite",
       "emailLabel": "Email",
       "emailHint": "Entra ID email or UPN. Bound to the account on first sign-in.",
+      "emailHintLocal": "The person gets a one-time link to set their password.",
+      "localNote": "The link is shown below after inviting. It is also emailed when email notifications are set up.",
       "roleLabel": "Role",
       "submit": "Invite",
       "noEmailSent": "No email is sent: tell the person to open Dupli and sign in with that account."
@@ -633,13 +736,30 @@
     "notifications": "Notifications",
     "enable": "Enable",
     "disable": "Disable",
+    "activationLink": "Copy activation link",
+    "resetLink": "Copy reset link",
+    "resetTotp": "Reset 2FA",
+    "link": {
+      "activationFor": "Activation link for {{email}}",
+      "resetFor": "Password reset link for {{email}}",
+      "emailSent": "Also sent by email.",
+      "emailNotSent": "Not sent by email: pass it on yourself.",
+      "expires": "expires {{when}}",
+      "copy": "Copy link",
+      "copied": "Link copied"
+    },
     "toasts": {
       "invited": "{{email}} invited as {{role}}",
-      "roleChanged": "{{email}} is now {{role}}"
+      "roleChanged": "{{email}} is now {{role}}",
+      "totpReset": "Two-factor authentication reset for {{email}}"
     },
     "confirmDisable": {
       "title": "Disable user",
       "message": "{{email}} loses access immediately, including open sessions."
+    },
+    "confirmResetTotp": {
+      "title": "Reset two-factor authentication",
+      "message": "{{email}} will sign in with the password only, and can enable 2FA again. Open sessions are ended."
     },
     "confirmDelete": {
       "title": "Delete user",

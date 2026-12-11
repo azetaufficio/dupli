@@ -29,6 +29,13 @@ public static class OperatorAuth
     public const string BreakGlassScheme = "BreakGlass";
     public static readonly TimeSpan BreakGlassLifetime = TimeSpan.FromMinutes(15);
 
+    /// <summary>Pending second factor (Local mode): between the password and the TOTP step. Holds only the user id and stamp.</summary>
+    public const string TwoFactorScheme = "TwoFactor";
+    public static readonly TimeSpan TwoFactorLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Authentication type of the operator session principal, whichever provider issued it.</summary>
+    public const string SessionAuthenticationType = "Dupli";
+
     public const string XsrfCookie = "XSRF-TOKEN";
     public const string XsrfHeader = "X-XSRF-TOKEN";
     public const string XsrfFormField = "__RequestVerificationToken";
@@ -43,6 +50,7 @@ public static class OperatorAuth
         var auth = options.Auth;
         var breakGlassEnabled = !string.IsNullOrEmpty(options.Admin.ApiKey);
         builder.Services.AddScoped<OperatorDirectory>();
+        builder.Services.AddScoped<LocalAccounts>();
 
         var authentication = builder.Services.AddAuthentication(o =>
         {
@@ -62,7 +70,7 @@ public static class OperatorAuth
             // An API call never gets an HTML redirect: the SPA handles 401/403 itself.
             o.Events.OnRedirectToLogin = ctx => Deny(ctx, StatusCodes.Status401Unauthorized);
             o.Events.OnRedirectToAccessDenied = ctx => Deny(ctx, StatusCodes.Status403Forbidden);
-            o.Events.OnValidatePrincipal = ValidateOperatorAsync;
+            o.Events.OnValidatePrincipal = ctx => ValidateOperatorAsync(ctx, auth.Mode);
         });
 
         authentication.AddCookie(BreakGlassScheme, o =>
@@ -77,6 +85,22 @@ public static class OperatorAuth
             o.Events.OnRedirectToLogin = ctx => Deny(ctx, StatusCodes.Status401Unauthorized);
             o.Events.OnRedirectToAccessDenied = ctx => Deny(ctx, StatusCodes.Status403Forbidden);
         });
+
+        if (auth.Mode == AuthMode.Local)
+        {
+            authentication.AddCookie(TwoFactorScheme, o =>
+            {
+                o.Cookie.Name = "dupli.mfa";
+                o.Cookie.Path = "/";
+                o.Cookie.HttpOnly = true;
+                o.Cookie.SameSite = SameSiteMode.Strict;
+                o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                o.ExpireTimeSpan = TwoFactorLifetime;
+                o.SlidingExpiration = false;
+                o.Events.OnRedirectToLogin = ctx => Deny(ctx, StatusCodes.Status401Unauthorized);
+                o.Events.OnRedirectToAccessDenied = ctx => Deny(ctx, StatusCodes.Status403Forbidden);
+            });
+        }
 
         if (auth.Mode == AuthMode.EntraId)
         {
@@ -152,6 +176,10 @@ public static class OperatorAuth
 
     public static bool IsBreakGlass(ClaimsPrincipal user) => user.HasClaim(c => c.Type == BreakGlassClaim);
 
+    /// <summary>Signed in as an operator user (Entra ID or Local session), as opposed to an agent, the admin key or break-glass.</summary>
+    public static bool IsOperator(ClaimsPrincipal user) =>
+        user.Identities.Any(i => i.IsAuthenticated && i.AuthenticationType == SessionAuthenticationType);
+
     public static bool HasRole(ClaimsPrincipal user, OperatorRole minimum) => OperatorClaims.RoleOf(user) >= minimum;
 
     /// <summary>Who did it, for <c>created_by</c>/<c>updated_by</c> and logs.</summary>
@@ -180,14 +208,18 @@ public static class OperatorAuth
     public static string AccessDeniedUrl(string? email) =>
         string.IsNullOrEmpty(email) ? AccessDeniedPath : $"{AccessDeniedPath}?email={Uri.EscapeDataString(email)}";
 
-    /// <summary>Re-reads the operator on every request: removed or disabled users lose the session, role changes apply at once.</summary>
-    private static async Task ValidateOperatorAsync(CookieValidatePrincipalContext ctx)
+    /// <summary>
+    /// Re-reads the operator on every request: removed or disabled users lose the session, role changes apply at once.
+    /// What ties the cookie to the account depends on the mode: the Entra ID object id, or the Local security stamp
+    /// (rotated by password change/reset, disabling and TOTP reset).
+    /// </summary>
+    private static async Task ValidateOperatorAsync(CookieValidatePrincipalContext ctx, AuthMode mode)
     {
         var principal = ctx.Principal;
         var user = principal is not null && OperatorClaims.UserIdOf(principal) is { } id
             ? await ctx.HttpContext.RequestServices.GetRequiredService<OperatorDirectory>().GetAsync(id, ctx.HttpContext.RequestAborted)
             : null;
-        if (principal is null || user is null || !user.IsActive || user.ObjectId != principal.FindFirstValue(OperatorClaims.ObjectId))
+        if (principal is null || user is null || !user.IsActive || !SessionMatches(user, principal, mode))
         {
             ctx.RejectPrincipal();
             await ctx.HttpContext.SignOutAsync(CookieScheme);
@@ -202,6 +234,14 @@ public static class OperatorAuth
             identity.AddClaim(new Claim(OperatorClaims.Language, language));
         ctx.ReplacePrincipal(new ClaimsPrincipal(identity));
     }
+
+    private static bool SessionMatches(OperatorUser user, ClaimsPrincipal principal, AuthMode mode) => mode switch
+    {
+        AuthMode.Local => principal.FindFirstValue(LocalClaims.Stamp) is { } stamp && stamp == user.SecurityStamp,
+        // A bound user only: a Local session cookie (no oid) must not match an unbound row after a mode change.
+        AuthMode.EntraId => user.ObjectId is not null && user.ObjectId == principal.FindFirstValue(OperatorClaims.ObjectId),
+        _ => false,
+    };
 
     /// <summary>Rejects cookie-authenticated unsafe requests without a valid antiforgery token.</summary>
     public static TBuilder RequireAntiforgeryForCookies<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
@@ -232,7 +272,8 @@ public static class OperatorAuth
         var bff = app.MapGroup("/bff").AllowAnonymous();
         bff.MapGet("/login", Login).RequireRateLimiting(RateLimiting.AnonymousPolicy);
         bff.MapPost("/logout", LogoutAsync);
-        bff.MapGet("/user", User);
+        bff.MapGet("/user", UserAsync);
+        bff.MapLocalAuth();
 
         // GET only tells the /admin page whether break-glass is available (404 without an admin key).
         bff.MapGet("/admin-login", (IOptions<DupliServerOptions> options) =>
@@ -269,16 +310,20 @@ public static class OperatorAuth
     }
 
     /// <summary>Who is signed in. Also (re)issues the antiforgery token bound to the current session.</summary>
-    private static UserInfoDto User(HttpContext http, IAntiforgery antiforgery, IOptions<DupliServerOptions> options)
+    private static async Task<UserInfoDto> UserAsync(
+        HttpContext http, IAntiforgery antiforgery, IOptions<DupliServerOptions> options, LocalAccounts accounts, CancellationToken ct)
     {
         IssueXsrfToken(http, antiforgery);
-        var mode = options.Value.Auth.Mode.ToString();
+        var mode = options.Value.Auth.Mode;
+        var local = mode == AuthMode.Local;
         var user = http.User;
         if (user.Identity?.IsAuthenticated != true)
-            return new UserInfoDto(false, mode, null, null, null, null);
+            return new UserInfoDto(false, mode.ToString(), null, null, null, null,
+                SetupRequired: local && await accounts.IsSetupRequiredAsync(ct), PasswordResetAvailable: local && accounts.MailAvailable);
 
         return new UserInfoDto(
-            true, mode, user.Identity.Name, user.FindFirstValue(OperatorClaims.Email), OperatorClaims.RoleOf(user), OperatorClaims.LanguageOf(user));
+            true, mode.ToString(), user.Identity.Name, user.FindFirstValue(OperatorClaims.Email), OperatorClaims.RoleOf(user), OperatorClaims.LanguageOf(user),
+            SetupRequired: false, PasswordResetAvailable: local && accounts.MailAvailable);
     }
 
     private static void IssueXsrfToken(HttpContext http, IAntiforgery antiforgery)
@@ -336,7 +381,11 @@ public static class OperatorAuth
         !string.IsNullOrEmpty(url) && url[0] == '/' && (url.Length == 1 || (url[1] != '/' && url[1] != '\\'));
 }
 
-public sealed record UserInfoDto(bool Authenticated, string Mode, string? Name, string? Email, OperatorRole? Role, string? Language);
+/// <param name="SetupRequired">Local mode, nobody signed in and no operator exists: the setup wizard is open.</param>
+/// <param name="PasswordResetAvailable">Local mode with a mail channel configured: "forgot password" works.</param>
+public sealed record UserInfoDto(
+    bool Authenticated, string Mode, string? Name, string? Email, OperatorRole? Role, string? Language,
+    bool SetupRequired = false, bool PasswordResetAvailable = false);
 
 public sealed record BreakGlassLoginRequest(string? Key);
 

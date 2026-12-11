@@ -142,12 +142,16 @@ public enum AuthMode
 
     /// <summary>Operators sign in with Microsoft Entra ID (OIDC, server-side BFF), in every environment.</summary>
     EntraId,
+
+    /// <summary>Operators sign in with email and password (optional TOTP), stored in the operator table. For home/LAN use.</summary>
+    Local,
 }
 
 public sealed class AuthOptions
 {
     public AuthMode Mode { get; set; } = AuthMode.None;
     public EntraIdOptions EntraId { get; set; } = new();
+    public LocalAuthOptions Local { get; set; } = new();
 
     /// <summary>Idle lifetime of the operator session cookie (sliding).</summary>
     public TimeSpan SessionLifetime { get; set; } = TimeSpan.FromHours(8);
@@ -170,6 +174,27 @@ public sealed class ReleaseOptions
 
     /// <summary><c>owner/repo</c> whose GitHub Releases carry agent build assets.</summary>
     public string GitHubRepository { get; set; } = "azetaufficio/dupli";
+}
+
+/// <summary>Settings of <see cref="AuthMode.Local"/>. Passwords follow NIST 800-63B: length only (10 to 128), no expiry.</summary>
+public sealed class LocalAuthOptions
+{
+    public const int MinPasswordLength = 10;
+    public const int MaxPasswordLength = 128;
+
+    /// <summary>Validity of an invitation activation link.</summary>
+    public TimeSpan ActivationTokenLifetime { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>Validity of a password reset link.</summary>
+    public TimeSpan ResetTokenLifetime { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>Consecutive failed password/TOTP attempts after which the account is locked.</summary>
+    public int MaxFailedAttempts { get; set; } = 10;
+
+    public TimeSpan LockoutDuration { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>Base URL of the links in emails and invitations (e.g. https://dupli.lan). Defaults to the request scheme and host.</summary>
+    public string? PublicBaseUrl { get; set; }
 }
 
 public sealed class EntraIdOptions

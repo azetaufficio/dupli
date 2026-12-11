@@ -11,13 +11,13 @@ public static class OperatorLogContext
         {
             var user = context.User;
             // Anonymous and agent requests (agent JWT) carry no operator.
-            if (!(OperatorAuth.IsApiKey(user) || OperatorAuth.IsBreakGlass(user) || user.HasClaim(c => c.Type == OperatorClaims.ObjectId)))
+            if (!(OperatorAuth.IsApiKey(user) || OperatorAuth.IsBreakGlass(user) || OperatorAuth.IsOperator(user)))
             {
                 await next(context);
                 return;
             }
 
-            var userId = user.HasClaim(c => c.Type == OperatorClaims.ObjectId) ? OperatorClaims.UserIdOf(user)?.ToString() : null;
+            var userId = OperatorAuth.IsOperator(user) ? OperatorClaims.UserIdOf(user)?.ToString() : null;
             var actor = OperatorAuth.Actor(user);
             context.RequestServices.GetService<IDiagnosticContext>()?.Set("Operator", actor);
             using (LogContext.PushProperty("OperatorUserId", userId))

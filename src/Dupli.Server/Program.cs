@@ -109,6 +109,9 @@ DatabaseMigrator.Migrate(connectionString, loggerFactory.CreateLogger("Dupli.Mig
 
 var authLogger = loggerFactory.CreateLogger("Dupli.Auth");
 await OperatorDirectory.EnsureBootstrapConfiguredAsync(app.Services, serverOptions, authLogger);
+await LocalAccounts.WarnIfSetupOpenAsync(app.Services, serverOptions, authLogger);
+if (string.IsNullOrWhiteSpace(serverOptions.Agents.SigningKey))
+    authLogger.LogWarning("Dupli:Agents:SigningKey is not set: agent tokens are signed with a random key and become invalid at every restart (and across replicas). Set a base64 32-byte key.");
 
 // Load the key ring now: an unreachable Key Vault or unwritable key directory must fail the startup, not every
 // request that later unprotects a secret or a session cookie.

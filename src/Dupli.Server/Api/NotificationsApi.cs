@@ -46,7 +46,7 @@ public static class NotificationsApi
         return Results.NoContent();
     }
 
-    private static Guid CallerId(ClaimsPrincipal user) =>
+    internal static Guid CallerId(ClaimsPrincipal user) =>
         OperatorAuth.IsApiKey(user) || OperatorAuth.IsBreakGlass(user)
             ? throw ApiException.Forbidden("Not available for the admin key or a break-glass session")
             : OperatorClaims.UserIdOf(user) ?? throw ApiException.Forbidden("No operator session");

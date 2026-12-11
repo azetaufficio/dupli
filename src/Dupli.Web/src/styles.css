@@ -554,3 +554,29 @@ pre.log {
   max-height: 16rem;
   overflow: auto;
 }
+
+/* Standalone auth pages (Local mode) */
+.auth-card {
+  max-width: 26rem;
+}
+
+.success-box {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-radius: 6px;
+  padding: 0.6rem 0.8rem;
+}
+
+.recovery-codes {
+  white-space: pre;
+  user-select: all;
+  line-height: 1.7;
+}
+
+img.qr {
+  background: #fff;
+  padding: 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  justify-self: start;
+}

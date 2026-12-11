@@ -3,9 +3,11 @@ using System.Net.Http.Json;
 using Dupli.Server.Api;
 using Dupli.Server.Auth;
 using Dupli.Server.Domain.Operators;
+using Dupli.Server.Infrastructure.Database;
 using Dupli.Server.Tests.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dupli.Server.Tests;
@@ -244,6 +246,107 @@ public sealed class OperatorUsersTests(PostgresFixture postgres) : IAsyncLifetim
         var rejected = await SendAsync(browser, HttpMethod.Put, "/api/me/language", new SetLanguageRequest("fr"));
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         Assert.Equal("it", (await UserAsync(browser)).Language);
+    }
+
+    [Fact]
+    public async Task Local_mode_endpoints_answer_404_in_entra_id_mode()
+    {
+        var owner = await OwnerAsync();
+        var anonymous = _server.Browser();
+
+        await (await anonymous.GetAsync("/bff/setup")).AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+        await (await SendAsync(anonymous, HttpMethod.Post, "/bff/login/password", new { email = "a@dupli.test", password = "whatever whatever" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+        await (await SendAsync(owner, HttpMethod.Post, "/api/me/password", new { currentPassword = "a", newPassword = "b" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+        await (await owner.GetAsync("/api/me/totp")).AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+
+        var self = Assert.Single(await (await owner.GetAsync("/api/admin/users")).ReadAsync<List<OperatorUserDto>>());
+        await (await SendAsync(owner, HttpMethod.Post, $"/api/admin/users/{self.Id}/activation-link")).AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+        await (await SendAsync(owner, HttpMethod.Delete, $"/api/admin/users/{self.Id}/totp")).AssertProblemAsync(HttpStatusCode.NotFound, "local_mode_only");
+
+        var user = await UserAsync(owner);
+        Assert.Equal("EntraId", user.Mode);
+        Assert.False(user.SetupRequired);
+        Assert.False(user.PasswordResetAvailable);
+        Assert.Null((await InviteAsync(owner, "x@dupli.test", OperatorRole.Viewer)).ActivationLink);
+    }
+}
+
+/// <summary>User management in Local mode: "activated" means a password is set, not an Entra ID object id.</summary>
+[Collection(ServerCollection.Name)]
+public sealed class LocalOperatorUsersTests(PostgresFixture postgres) : IAsyncLifetime
+{
+    private const string Strong = LocalAuthTestHelpers.Password;
+
+    private readonly DupliTestServer _server = new(postgres, authMode: "Local");
+
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() => _server.DisposeAsync().AsTask();
+
+    [Fact]
+    public async Task The_last_activated_owner_cannot_be_demoted_disabled_or_deleted_and_used_accounts_are_only_disabled()
+    {
+        var owner = await _server.SetupOwnerAsync();
+        var self = Assert.Single(await (await owner.GetAsync("/api/admin/users")).ReadAsync<List<OperatorUserDto>>());
+        Assert.True(self.Bound);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.SendWithXsrfAsync(HttpMethod.Put, $"/api/admin/users/{self.Id}", new UpdateOperatorRequest(OperatorRole.Operator))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsync($"/api/admin/users/{self.Id}/disable")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.SendWithXsrfAsync(HttpMethod.Delete, $"/api/admin/users/{self.Id}")).StatusCode);
+
+        // A pending owner invitation (no password yet) does not count: it may never be used.
+        var pending = await owner.InviteAsync("second@dupli.test", OperatorRole.Owner);
+        Assert.False(pending.Bound);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.SendWithXsrfAsync(HttpMethod.Put, $"/api/admin/users/{self.Id}", new UpdateOperatorRequest(OperatorRole.Operator))).StatusCode);
+
+        await _server.RedeemAsync(LocalAuthTestHelpers.TokenOf(pending.ActivationLink!.Url), Strong);
+        Assert.Equal(HttpStatusCode.OK, (await owner.SendWithXsrfAsync(HttpMethod.Put, $"/api/admin/users/{self.Id}", new UpdateOperatorRequest(OperatorRole.Operator))).StatusCode);
+
+        // Activated: disable only. Never activated: delete.
+        var second = await _server.LocalSignInAsync("second@dupli.test", Strong);
+        Assert.Equal(HttpStatusCode.Conflict, (await second.SendWithXsrfAsync(HttpMethod.Delete, $"/api/admin/users/{self.Id}")).StatusCode);
+        var typo = await second.InviteAsync("tpyo@dupli.test", OperatorRole.Viewer);
+        Assert.Equal(HttpStatusCode.NoContent, (await second.SendWithXsrfAsync(HttpMethod.Delete, $"/api/admin/users/{typo.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await second.SendWithXsrfAsync(HttpMethod.Delete, $"/api/admin/users/{pending.Id}")).StatusCode);
+
+        // Deleting a user removes its tokens and recovery codes with it (cascade).
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = _server.Scoped<DupliDbContext>(scope);
+        Assert.DoesNotContain(await db.OperatorUserTokens.Select(t => t.UserId).ToListAsync(), id => id == typo.Id);
+    }
+
+    [Fact]
+    public async Task Break_glass_may_remove_the_last_owner_in_local_mode_too()
+    {
+        var owner = await _server.SetupOwnerAsync();
+        var self = Assert.Single(await (await owner.GetAsync("/api/admin/users")).ReadAsync<List<OperatorUserDto>>());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _server.Admin().DeleteAsync($"/api/admin/users/{self.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await owner.GetAsync("/api/admin/agents")).StatusCode);
+        Assert.True((await _server.Browser().UserAsync()).SetupRequired);
+    }
+
+    [Fact]
+    public async Task Users_created_for_entra_id_are_invited_not_active_after_switching_to_local()
+    {
+        // An Entra ID user: object id set, no password.
+        var entra = await _server.SeedOperatorUserAsync("entra@dupli.test", OperatorRole.Owner);
+        Assert.True(entra.Bound); // what the seed reports; the Local listing must disagree
+
+        var list = await (await _server.Admin().GetAsync("/api/admin/users")).ReadAsync<List<OperatorUserDto>>();
+        var row = Assert.Single(list);
+        Assert.False(row.Bound);
+        Assert.False(row.TotpEnabled);
+
+        // Such a person cannot sign in until activated, and the activation link turns them into a Local user.
+        await (await _server.Browser().PostAsync("/bff/login/password", new { email = "entra@dupli.test", password = Strong }))
+            .AssertProblemAsync(HttpStatusCode.Unauthorized, "invalid_credentials");
+        var link = await (await _server.Admin().PostAsync($"/api/admin/users/{entra.Id}/activation-link", null)).ReadAsync<ActivationLinkDto>();
+        Assert.Equal("activation", link.Purpose);
+        await _server.RedeemAsync(LocalAuthTestHelpers.TokenOf(link.Url), Strong);
+        await _server.LocalSignInAsync("entra@dupli.test", Strong);
+        Assert.True(Assert.Single(await (await _server.Admin().GetAsync("/api/admin/users")).ReadAsync<List<OperatorUserDto>>()).Bound);
     }
 }
 

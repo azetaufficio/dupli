@@ -68,12 +68,16 @@ export type Language = (typeof SUPPORTED_LANGUAGES)[number];
 
 export interface UserInfo {
   authenticated: boolean;
-  mode: 'None' | 'EntraId';
+  mode: 'None' | 'EntraId' | 'Local';
   name: string | null;
   email: string | null;
   role: OperatorRole | null;
   /** Null until the user picks one: the browser's language is used instead. */
   language: Language | null;
+  /** Local mode only: no user exists yet, so the first-run wizard (/setup) is open. */
+  setupRequired: boolean;
+  /** Local mode only: a notification channel exists, so "forgot password" can send an email. */
+  passwordResetAvailable: boolean;
 }
 
 export interface OperatorUser {
@@ -82,19 +86,88 @@ export interface OperatorUser {
   role: OperatorRole;
   displayName: string | null;
   language: Language | null;
-  /** False while the invitation has not been used for a first sign-in. */
+  /** False while the invitation has not been used (EntraId: first sign-in; Local: password not set yet). */
   bound: boolean;
+  /** Local mode: the user has two-factor authentication enabled. */
+  totpEnabled: boolean;
   lastLoginAt: string | null;
   disabledAt: string | null;
   createdAt: string;
   createdBy: string;
   updatedAt: string;
   updatedBy: string;
+  /** Local mode only, and only on the invite response; null otherwise. */
+  activationLink?: ActivationLink | null;
 }
 
 export interface InviteOperatorRequest {
   email: string;
   role: OperatorRole;
+}
+
+/** One-time link that lets a user set (activation) or replace (password_reset) their password. */
+export interface ActivationLink {
+  url: string;
+  purpose: TokenPurpose;
+  expiresAt: string;
+  emailSent: boolean;
+}
+
+export type TokenPurpose = 'activation' | 'password_reset';
+
+export interface SetupStatus {
+  required: boolean;
+}
+
+export interface SetupRequest {
+  email: string;
+  displayName?: string;
+  password: string;
+}
+
+export interface PasswordLoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface PasswordLoginResponse {
+  totpRequired: boolean;
+}
+
+/** Exactly one of the two is set. */
+export interface TotpLoginRequest {
+  code?: string;
+  recoveryCode?: string;
+}
+
+export interface TokenInfo {
+  email: string;
+  purpose: TokenPurpose;
+}
+
+export interface TokenRedeemRequest {
+  token: string;
+  password: string;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface TotpStatus {
+  enabled: boolean;
+  recoveryCodesLeft: number;
+}
+
+export interface TotpEnrollment {
+  /** Base32, for manual entry. */
+  secret: string;
+  otpauthUri: string;
+}
+
+export interface RecoveryCodes {
+  recoveryCodes: string[];
 }
 
 export interface StorageTarget {
@@ -427,6 +500,8 @@ export interface ProblemDetails {
   title?: string;
   detail?: string;
   status?: number;
+  /** Stable snake_case identifier, translated as `errors.<code>`. */
+  code?: string;
 }
 
 /** A restic snapshot of an agent's repository, Dupli tags parsed. */

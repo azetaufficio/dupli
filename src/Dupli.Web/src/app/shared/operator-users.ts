@@ -1,10 +1,17 @@
 import { HttpContext } from '@angular/common/http';
-import { Component, inject, input, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, input, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TranslocoModule, TranslocoService } from '@jsverse/transloco';
 import { ApiService } from '../core/api.service';
+import { AuthService } from '../core/auth.service';
 import { problemMessage, SILENT_ERRORS } from '../core/http-errors.interceptor';
-import { InviteOperatorRequest, OPERATOR_ROLES, OperatorRole, OperatorUser } from '../core/models';
+import {
+  ActivationLink,
+  InviteOperatorRequest,
+  OPERATOR_ROLES,
+  OperatorRole,
+  OperatorUser,
+} from '../core/models';
 import { ToastService } from '../core/toast.service';
 import { Badge } from './badge';
 import { ConfirmService } from './confirm';
@@ -25,7 +32,10 @@ import { NotificationPreferences } from './notification-preferences';
         <div class="form-row">
           <label class="field"
             >{{ 'operatorUsers.invite.emailLabel' | transloco }}
-            <span class="hint">{{ 'operatorUsers.invite.emailHint' | transloco }}</span>
+            <span class="hint">{{
+              (localMode() ? 'operatorUsers.invite.emailHintLocal' : 'operatorUsers.invite.emailHint')
+                | transloco
+            }}</span>
             <input name="email" type="email" [(ngModel)]="form.email" required autocomplete="off"
           /></label>
           <label class="field"
@@ -44,9 +54,36 @@ import { NotificationPreferences } from './notification-preferences';
           <button type="submit" class="btn primary" [disabled]="f.invalid || saving()">
             {{ 'operatorUsers.invite.submit' | transloco }}
           </button>
-          <span class="muted">{{ 'operatorUsers.invite.noEmailSent' | transloco }}</span>
+          <span class="muted">{{
+            (localMode() ? 'operatorUsers.invite.localNote' : 'operatorUsers.invite.noEmailSent')
+              | transloco
+          }}</span>
         </div>
       </form>
+      @if (link(); as l) {
+        <div class="secret-box">
+          <strong>{{
+            (l.link.purpose === 'activation'
+              ? 'operatorUsers.link.activationFor'
+              : 'operatorUsers.link.resetFor') | transloco: { email: l.email }
+          }}</strong>
+          <code>{{ l.link.url }}</code>
+          <span class="muted">{{
+            (l.link.emailSent ? 'operatorUsers.link.emailSent' : 'operatorUsers.link.emailNotSent')
+              | transloco
+          }}
+            · {{ 'operatorUsers.link.expires' | transloco: { when: (l.link.expiresAt | datetime) } }}</span
+          >
+          <div class="toolbar">
+            <button type="button" class="btn small" (click)="copyLink(l.link)">
+              {{ 'operatorUsers.link.copy' | transloco }}
+            </button>
+            <button type="button" class="btn small" (click)="link.set(null)">
+              {{ 'common.close' | transloco }}
+            </button>
+          </div>
+        </div>
+      }
     </section>
 
     <section class="card flush">
@@ -102,6 +139,19 @@ import { NotificationPreferences } from './notification-preferences';
                     <button type="button" class="btn small" (click)="toggleNotifications(u.id)">
                       {{ 'operatorUsers.notifications' | transloco }}
                     </button>
+                    @if (localMode() && !u.disabledAt) {
+                      <button type="button" class="btn small" (click)="showLink(u)">
+                        {{
+                          (u.bound ? 'operatorUsers.resetLink' : 'operatorUsers.activationLink')
+                            | transloco
+                        }}
+                      </button>
+                    }
+                    @if (localMode() && u.totpEnabled) {
+                      <button type="button" class="btn small" (click)="resetTotp(u)">
+                        {{ 'operatorUsers.resetTotp' | transloco }}
+                      </button>
+                    }
                     @if (u.disabledAt) {
                       <button type="button" class="btn small" (click)="setDisabled(u, false)">
                         {{ 'operatorUsers.enable' | transloco }}
@@ -138,10 +188,14 @@ export class OperatorUsers implements OnInit {
   private readonly toasts = inject(ToastService);
   private readonly confirm = inject(ConfirmService);
   private readonly transloco = inject(TranslocoService);
+  private readonly auth = inject(AuthService);
 
   readonly privileged = input(false);
 
   protected readonly roles = OPERATOR_ROLES;
+  /** Local mode: users get a one-time link instead of signing in with an identity provider account. */
+  protected readonly localMode = computed(() => this.auth.user()?.mode === 'Local');
+  protected readonly link = signal<{ email: string; link: ActivationLink } | null>(null);
   protected readonly users = signal<OperatorUser[]>([]);
   protected readonly saving = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -173,6 +227,7 @@ export class OperatorUsers implements OnInit {
           }),
         );
         this.form = { email: '', role: 'Viewer' };
+        this.link.set(u.activationLink ? { email: u.email, link: u.activationLink } : null);
         this.saving.set(false);
         this.reload();
       },
@@ -180,6 +235,35 @@ export class OperatorUsers implements OnInit {
         this.error.set(problemMessage(e));
         this.saving.set(false);
       },
+    });
+  }
+
+  protected showLink(user: OperatorUser): void {
+    this.api.userActivationLink(user.id).subscribe((link) => {
+      this.link.set({ email: user.email, link });
+      this.reload();
+    });
+  }
+
+  protected async copyLink(link: ActivationLink): Promise<void> {
+    await navigator.clipboard.writeText(link.url);
+    this.toasts.success(this.transloco.translate('operatorUsers.link.copied'));
+  }
+
+  protected async resetTotp(user: OperatorUser): Promise<void> {
+    if (
+      !(await this.confirm.ask(
+        this.transloco.translate('operatorUsers.confirmResetTotp.title'),
+        this.transloco.translate('operatorUsers.confirmResetTotp.message', { email: user.email }),
+        { confirmLabel: this.transloco.translate('operatorUsers.resetTotp'), danger: true },
+      ))
+    )
+      return;
+    this.api.resetUserTotp(user.id).subscribe(() => {
+      this.toasts.success(
+        this.transloco.translate('operatorUsers.toasts.totpReset', { email: user.email }),
+      );
+      this.reload();
     });
   }
 

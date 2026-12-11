@@ -96,6 +96,11 @@
                   <a routerLink="/settings/notifications" (click)="userMenuOpen.set(false)">{{
                     'app.userMenu.settings' | transloco
                   }}</a>
+                  @if (user.mode === 'Local') {
+                    <a routerLink="/account" (click)="userMenuOpen.set(false)">{{
+                      'app.userMenu.account' | transloco
+                    }}</a>
+                  }
                   <button type="button" class="btn small" (click)="auth.logout()">
                     {{ 'app.userMenu.signOut' | transloco }}
                   </button>

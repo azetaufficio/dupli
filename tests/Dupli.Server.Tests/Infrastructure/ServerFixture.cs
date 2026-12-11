@@ -14,8 +14,10 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.Protocols;
@@ -167,6 +169,30 @@ public sealed class DupliTestServer : WebApplicationFactory<Program>
         return browser.GetAsync(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(FakeEntraSignIn.Path, query));
     }
 
+    /// <summary>
+    /// Signs in as a Local mode user through the real endpoints: email and password, then the TOTP step when
+    /// <paramref name="totp"/> (a 6-digit code) or <paramref name="recoveryCode"/> is given. Throws when refused.
+    /// </summary>
+    public async Task<HttpClient> LocalSignInAsync(string email, string password, string? totp = null, string? recoveryCode = null)
+    {
+        var browser = Browser();
+        var login = await browser.SendWithXsrfAsync(HttpMethod.Post, "/bff/login/password", new { email, password });
+        var result = await login.ReadAsync<LoginResultDto>();
+        if (result.TotpRequired)
+        {
+            if (totp is null && recoveryCode is null)
+                throw new HttpRequestException("Sign-in needs the second factor");
+            var second = await browser.SendWithXsrfAsync(HttpMethod.Post, "/bff/login/totp", new { code = totp, recoveryCode });
+            if (second.StatusCode != System.Net.HttpStatusCode.NoContent)
+                throw new HttpRequestException($"Second factor refused: {(int)second.StatusCode} {await second.Content.ReadAsStringAsync()}");
+        }
+        return browser;
+    }
+
+    /// <summary>The TOTP code an authenticator app would show now (on the fake clock), optionally some steps later.</summary>
+    public string TotpCode(string base32Secret, int stepOffset = 0) =>
+        Totp.Compute(Totp.FromBase32(base32Secret), Totp.StepOf(Time.GetUtcNow()) + stepOffset);
+
     public HttpClient Admin()
     {
         var client = CreateClient();
@@ -236,6 +262,26 @@ public static class DupliTestServerExtensions
         return (await response.Content.ReadFromJsonAsync<T>(DupliJson.Options))!;
     }
 
+    /// <summary>The antiforgery token the SPA gets from <c>GET /bff/user</c> (cookie <c>XSRF-TOKEN</c>), for the browser's current session.</summary>
+    public static async Task<string> XsrfTokenAsync(this HttpClient browser, string url = "/bff/user")
+    {
+        var response = await browser.GetAsync(url);
+        response.EnsureSuccessStatusCode();
+        var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(OperatorAuth.XsrfCookie + "="));
+        return Uri.UnescapeDataString(cookie.Split(';')[0][(OperatorAuth.XsrfCookie.Length + 1)..]);
+    }
+
+    /// <summary>An unsafe request as Angular sends it: JSON body plus the antiforgery header.</summary>
+    public static async Task<HttpResponseMessage> SendWithXsrfAsync(
+        this HttpClient browser, HttpMethod method, string url, object? body = null, string xsrfFrom = "/bff/user")
+    {
+        using var message = new HttpRequestMessage(method, url);
+        if (body is not null)
+            message.Content = JsonContent.Create(body, options: DupliJson.Options);
+        message.Headers.Add(OperatorAuth.XsrfHeader, await browser.XsrfTokenAsync(xsrfFrom));
+        return await browser.SendAsync(message);
+    }
+
     public static Task<HttpResponseMessage> PostJsonAsync<T>(this HttpClient client, string url, T body) =>
         client.PostAsJsonAsync(url, body, DupliJson.Options);
 
@@ -299,6 +345,39 @@ public static class DupliTestServerExtensions
         db.OperatorUsers.Add(user);
         await db.SaveChangesAsync();
         return new OperatorUserDto(user.Id, user.Email, user.Role, user.DisplayName, user.Language, true, null, null, user.CreatedAt, user.CreatedBy, user.UpdatedAt, user.UpdatedBy);
+    }
+
+    /// <summary>Inserts an activated Local mode user (password set), bypassing the invitation flow.</summary>
+    public static async Task<OperatorUser> SeedLocalUserAsync(
+        this DupliTestServer server, string email, string password, OperatorRole role = OperatorRole.Owner, string? language = null)
+    {
+        await using var scope = server.Services.CreateAsyncScope();
+        var db = server.Scoped<DupliDbContext>(scope);
+        var now = server.Time.GetUtcNow();
+        var user = new OperatorUser
+        {
+            Id = Guid.NewGuid(),
+            Email = email,
+            Role = role,
+            Language = language,
+            CreatedAt = now,
+            CreatedBy = "test",
+            UpdatedAt = now,
+            UpdatedBy = "test",
+        };
+        user.PasswordHash = new PasswordHasher<OperatorUser>().HashPassword(user, password);
+        user.PasswordChangedAt = now;
+        db.OperatorUsers.Add(user);
+        await db.SaveChangesAsync();
+        return user;
+    }
+
+    /// <summary>The stored user, read straight from the database.</summary>
+    public static async Task<OperatorUser> LoadOperatorUserAsync(this DupliTestServer server, string email)
+    {
+        await using var scope = server.Services.CreateAsyncScope();
+        var db = server.Scoped<DupliDbContext>(scope);
+        return await db.OperatorUsers.SingleAsync(u => u.Email.ToLower() == email.ToLower());
     }
 
     public static async Task<EnrolledAgent> EnrollAsync(this DupliTestServer server, string name = "vm-01", string machineId = "machine-1")

@@ -8,11 +8,21 @@ const string adminKey = "aspire-dev-admin-key";
 const string s3AccessKey = "dupli-dev";
 const string s3SecretKey = "dupli-dev-secret";
 
-// Operators sign in with a dev Entra ID app registration, as in production (Parameters:* in the AppHost user secrets).
-var entraTenantId = builder.AddParameter("entra-tenant-id");
-var entraClientId = builder.AddParameter("entra-client-id");
-var entraClientSecret = builder.AddParameter("entra-client-secret", secret: true);
-var bootstrapOwnerEmail = builder.AddParameter("bootstrap-owner-email");
+// How operators sign in: Local (email and password, the default: nothing to configure, the setup wizard creates the
+// first owner) or EntraId (a dev app registration, as in production). Set Parameters:DupliAuthMode in the AppHost
+// user secrets or configuration. The Entra ID parameters below are only asked for, and only needed, in EntraId mode.
+var authMode = builder.Configuration["Parameters:DupliAuthMode"] ?? "Local";
+if (authMode is not ("Local" or "EntraId"))
+    throw new InvalidOperationException($"Parameters:DupliAuthMode must be Local or EntraId, not '{authMode}'");
+
+IResourceBuilder<ParameterResource>? entraTenantId = null, entraClientId = null, entraClientSecret = null, bootstrapOwnerEmail = null;
+if (authMode == "EntraId")
+{
+    entraTenantId = builder.AddParameter("entra-tenant-id");
+    entraClientId = builder.AddParameter("entra-client-id");
+    entraClientSecret = builder.AddParameter("entra-client-secret", secret: true);
+    bootstrapOwnerEmail = builder.AddParameter("bootstrap-owner-email");
+}
 
 var postgres = builder.AddPostgres("postgres")
     .WithImageTag("18"); // the agent image ships pg_dump 18
@@ -30,14 +40,10 @@ var rustfs = builder.AddContainer("rustfs", "rustfs/rustfs", "1.0.0")
     .WithHttpHealthCheck("/health", endpointName: "s3");
 
 var smtp = mailpit.GetEndpoint("smtp");
-var server = builder.AddProject<Projects.Dupli_Server>("server", launchProfileName: "http")
+var server = builder.AddDotnetProject("server", "../Dupli.Server")
     .WithReference(dupliDb)
     .WaitFor(dupliDb)
-    .WithEnvironment("Dupli__Auth__Mode", "EntraId")
-    .WithEnvironment("Dupli__Auth__EntraId__TenantId", entraTenantId)
-    .WithEnvironment("Dupli__Auth__EntraId__ClientId", entraClientId)
-    .WithEnvironment("Dupli__Auth__EntraId__ClientSecret", entraClientSecret)
-    .WithEnvironment("Dupli__Auth__BootstrapOwnerEmail", bootstrapOwnerEmail)
+    .WithEnvironment("Dupli__Auth__Mode", authMode)
     .WithEnvironment("Dupli__Admin__ApiKey", adminKey)
     // Lets a locally built agent be registered as a release with a file:// source, to try updates and rollbacks.
     .WithEnvironment("Dupli__Releases__AllowInsecureSources", "true")
@@ -50,11 +56,25 @@ var server = builder.AddProject<Projects.Dupli_Server>("server", launchProfileNa
     .WithEnvironment("Notifications__Smtp__Port", smtp.Property(EndpointProperty.Port))
     .WithEnvironment("Notifications__Smtp__Security", "None")
     .WithEnvironment("Notifications__Smtp__From", "dupli@dupli.local")
-    // Who receives mail is per operator (notification preferences), not a fixed recipient: the bootstrap
-    // owner (Parameters:bootstrap-owner-email) gets e-mail by default and Mailpit catches all outgoing SMTP
-    // regardless of address, so no separate seed recipient is needed here.
+    // Who receives mail is per operator (notification preferences), not a fixed recipient: the first owner
+    // gets e-mail by default and Mailpit catches all outgoing SMTP regardless of address, so no separate seed
+    // recipient is needed here. Mailpit also shows the activation and password reset emails of Local mode.
     .WithHttpHealthCheck("/health")
     .WaitFor(mailpit);
+
+if (authMode == "EntraId")
+{
+    server
+        .WithEnvironment("Dupli__Auth__EntraId__TenantId", entraTenantId!)
+        .WithEnvironment("Dupli__Auth__EntraId__ClientId", entraClientId!)
+        .WithEnvironment("Dupli__Auth__EntraId__ClientSecret", entraClientSecret!)
+        .WithEnvironment("Dupli__Auth__BootstrapOwnerEmail", bootstrapOwnerEmail!);
+}
+else
+{
+    // Links in invitations and emails point at the Angular dev server (the browser never talks to the server directly).
+    server.WithEnvironment("Dupli__Auth__Local__PublicBaseUrl", "http://localhost:4200");
+}
 
 // Angular dev server on :4200, proxying /api and /bff to the server on :5000 (proxy.conf.json).
 builder.AddJavaScriptApp("web", "../Dupli.Web", "start")

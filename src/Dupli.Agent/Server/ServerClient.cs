@@ -147,6 +147,8 @@ public sealed class ServerClient
         }
 
         var detail = await response.Content.ReadAsStringAsync(ct);
+        if (response.Headers.WwwAuthenticate.Count > 0)
+            detail = $"{detail} [WWW-Authenticate: {response.Headers.WwwAuthenticate}]".TrimStart();
         var status = (int)response.StatusCode;
         if (status >= 500 || response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)
             throw new HttpRequestException($"Server returned {status}: {detail}", null, response.StatusCode);

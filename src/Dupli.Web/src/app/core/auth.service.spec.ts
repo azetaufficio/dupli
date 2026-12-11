@@ -1,4 +1,4 @@
-import { hasRole, isStandalonePath, readCookie } from './auth.service';
+import { hasRole, isStandalonePath, readCookie, safeReturnUrl } from './auth.service';
 
 describe('readCookie', () => {
   it('reads and decodes a cookie by name', () => {
@@ -19,10 +19,23 @@ describe('hasRole', () => {
 });
 
 describe('isStandalonePath', () => {
-  it('matches the break-glass and access-denied pages only', () => {
+  it('matches the pages that work without a session only', () => {
+    for (const p of ['/login', '/setup', '/activate', '/forgot-password'])
+      expect(isStandalonePath(p)).toBe(true);
+    expect(isStandalonePath('/account')).toBe(false);
     expect(isStandalonePath('/admin')).toBe(true);
     expect(isStandalonePath('/access-denied')).toBe(true);
     expect(isStandalonePath('/administrator')).toBe(false);
     expect(isStandalonePath('/agents')).toBe(false);
+  });
+});
+
+describe('safeReturnUrl', () => {
+  it('keeps same-origin paths and rejects everything else', () => {
+    expect(safeReturnUrl('/agents?x=1')).toBe('/agents?x=1');
+    expect(safeReturnUrl('//evil.example')).toBe('/');
+    expect(safeReturnUrl('https://evil.example')).toBe('/');
+    expect(safeReturnUrl('/login?returnUrl=%2F')).toBe('/');
+    expect(safeReturnUrl(undefined)).toBe('/');
   });
 });

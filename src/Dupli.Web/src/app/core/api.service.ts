@@ -2,8 +2,10 @@ import { HttpClient, HttpContext, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import {
+  ActivationLink,
   Agent,
   Alert,
+  ChangePasswordRequest,
   CreateAgentReleaseRequest,
   CreateAgentRequest,
   CreateReleaseRequest,
@@ -29,6 +31,7 @@ import {
   PgConnectionRequest,
   Policy,
   PolicyRequest,
+  RecoveryCodes,
   Release,
   ReleaseProduct,
   Run,
@@ -38,6 +41,8 @@ import {
   SnapshotNode,
   StorageTarget,
   SystemJobType,
+  TotpEnrollment,
+  TotpStatus,
   UnreadCount,
   UpdateAgentSettingsRequest,
   UpdateAgentStorageCredentialsRequest,
@@ -330,6 +335,16 @@ export class ApiService {
     );
   }
 
+  /** Local mode: an activation link for an invited user, a password-reset link for an active one. */
+  userActivationLink(id: string): Observable<ActivationLink> {
+    return this.http.post<ActivationLink>(`${this.base}/users/${id}/activation-link`, null);
+  }
+
+  /** Local mode: turns two-factor authentication off for a user who lost both device and recovery codes. */
+  resetUserTotp(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.base}/users/${id}/totp`);
+  }
+
   deleteUser(id: string): Observable<void> {
     return this.http.delete<void>(`${this.base}/users/${id}`);
   }
@@ -383,5 +398,30 @@ export class ApiService {
 
   setMyLanguage(language: Language): Observable<void> {
     return this.http.put<void>('/api/me/language', { language });
+  }
+
+  /** Local mode. Wrong current password is a 400 `wrong_password`: pass SILENT_ERRORS and show it inline. */
+  changeMyPassword(request: ChangePasswordRequest, context?: HttpContext): Observable<void> {
+    return this.http.post<void>('/api/me/password', request, { context });
+  }
+
+  myTotp(): Observable<TotpStatus> {
+    return this.http.get<TotpStatus>('/api/me/totp');
+  }
+
+  enrollMyTotp(): Observable<TotpEnrollment> {
+    return this.http.post<TotpEnrollment>('/api/me/totp/enroll', null);
+  }
+
+  confirmMyTotp(code: string, context?: HttpContext): Observable<RecoveryCodes> {
+    return this.http.post<RecoveryCodes>('/api/me/totp/confirm', { code }, { context });
+  }
+
+  disableMyTotp(password: string, context?: HttpContext): Observable<void> {
+    return this.http.post<void>('/api/me/totp/disable', { password }, { context });
+  }
+
+  regenerateMyRecoveryCodes(password: string, context?: HttpContext): Observable<RecoveryCodes> {
+    return this.http.post<RecoveryCodes>('/api/me/totp/recovery-codes', { password }, { context });
   }
 }

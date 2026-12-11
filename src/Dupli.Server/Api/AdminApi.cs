@@ -108,6 +108,7 @@ public static class AdminApi
         admin.MapSecretsApi();
         app.MapUsersApi();
         app.MapNotificationsApi();
+        app.MapAccountApi();
     }
 
     private static async Task<IResult> CreateStorageTargetAsync(CreateStorageTargetRequest request, DupliDbContext db, TimeProvider time, CancellationToken ct)

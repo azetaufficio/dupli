@@ -11,6 +11,18 @@
     "confirm": "Conferma",
     "dismiss": "Chiudi notifica"
   },
+  "errors": {
+    "invalid_credentials": "Email o password errate, oppure l'account è bloccato o non ancora attivato.",
+    "invalid_code": "Il codice non è valido.",
+    "mfa_expired": "L'accesso è scaduto. Inserisci di nuovo email e password.",
+    "password_too_short": "La password deve essere lunga almeno 10 caratteri.",
+    "password_too_long": "La password può essere lunga al massimo 128 caratteri.",
+    "password_mismatch": "Le due password non coincidono.",
+    "invalid_token": "Questo link non è valido: è scaduto, è già stato usato oppure è errato. Chiedi un nuovo link a un owner.",
+    "setup_closed": "La configurazione iniziale è già stata completata: accedi.",
+    "wrong_password": "La password non è corretta.",
+    "local_mode_only": "Questa funzione è disponibile solo con l'accesso locale."
+  },
   "app": {
     "menuToggle": "Menu",
     "nav": {
@@ -34,11 +46,12 @@
       "ariaLabel": "Menu account",
       "language": "Lingua",
       "settings": "Impostazioni",
+      "account": "Account",
       "signOut": "Esci"
     },
     "loginNotConfigured": {
       "title": "L'accesso interattivo non è configurato",
-      "body": "Imposta <code>Dupli__Auth__Mode=EntraId</code> e le impostazioni Entra ID sul server per usare l'interfaccia web. L'API di amministrazione resta disponibile con l'header <code>X-Dupli-Admin-Key</code>."
+      "body": "Imposta sul server <code>Dupli__Auth__Mode=Local</code> per l'accesso con email e password, oppure <code>Dupli__Auth__Mode=EntraId</code> con le impostazioni di Entra ID, per usare la UI web. L'API di amministrazione resta disponibile con l'header <code>X-Dupli-Admin-Key</code>."
     }
   },
   "alertKind": {
@@ -110,6 +123,94 @@
     "thisAccountNotEnabled": "Questo account non è abilitato in Dupli.",
     "askOwner": "Chiedi a un owner di invitarti, poi accedi di nuovo.",
     "signInAnotherAccount": "Accedi con un altro account"
+  },
+  "login": {
+    "title": "Accedi",
+    "email": "Email",
+    "password": "Password",
+    "signIn": "Accedi",
+    "forgotPassword": "Password dimenticata?",
+    "done": {
+      "activated": "Il tuo account è pronto. Accedi con la nuova password.",
+      "reset": "Password cambiata. Accedi con la nuova password."
+    },
+    "totpPrompt": "Inserisci il codice a 6 cifre della tua app di autenticazione.",
+    "recoveryPrompt": "Inserisci uno dei tuoi codici di recupero. Ognuno vale una sola volta.",
+    "code": "Codice di autenticazione",
+    "recoveryCode": "Codice di recupero",
+    "verify": "Verifica",
+    "useRecovery": "Usa un codice di recupero",
+    "useAuthenticator": "Usa l'app di autenticazione",
+    "back": "Ricomincia"
+  },
+  "setup": {
+    "title": "Benvenuto in Dupli",
+    "subtitle": "Crea il primo account. Sarà l'owner e potrà invitare tutti gli altri.",
+    "email": "Email",
+    "displayName": "Nome (facoltativo)",
+    "password": "Password",
+    "passwordHint": "Da {{min}} a {{max}} caratteri. Una frase lunga funziona meglio.",
+    "confirmPassword": "Conferma password",
+    "submit": "Crea account"
+  },
+  "activate": {
+    "titleActivation": "Attiva il tuo account",
+    "titleReset": "Scegli una nuova password",
+    "subtitleActivation": "Imposta una password per completare la creazione dell'account.",
+    "subtitleReset": "Scegli una nuova password per il tuo account.",
+    "email": "Email",
+    "password": "Password",
+    "passwordHint": "Da {{min}} a {{max}} caratteri. Una frase lunga funziona meglio.",
+    "confirmPassword": "Conferma password",
+    "submitActivation": "Attiva account",
+    "submitReset": "Cambia password",
+    "invalidTitle": "Link non valido",
+    "backToSignIn": "Vai all'accesso"
+  },
+  "forgotPassword": {
+    "title": "Password dimenticata?",
+    "subtitle": "Inserisci la tua email. Se l'account esiste, riceverai un link per scegliere una nuova password.",
+    "email": "Email",
+    "submit": "Invia link",
+    "sent": "Se l'account esiste, riceverai un'email con un link per scegliere una nuova password.",
+    "backToSignIn": "Torna all'accesso"
+  },
+  "account": {
+    "title": "Account",
+    "subtitle": "La tua password e l'autenticazione a due fattori.",
+    "password": {
+      "title": "Cambia password",
+      "current": "Password attuale",
+      "new": "Nuova password",
+      "hint": "Da {{min}} a {{max}} caratteri.",
+      "confirm": "Conferma nuova password",
+      "submit": "Cambia password",
+      "changed": "Password cambiata"
+    },
+    "totp": {
+      "title": "Autenticazione a due fattori",
+      "description": "Richiede un codice da un'app di autenticazione a ogni accesso, oltre alla password.",
+      "statusEnabled": "Attiva",
+      "statusDisabled": "Non attiva",
+      "codesLeft": "{{count}} codici di recupero rimasti",
+      "enable": "Attiva",
+      "scan": "Inquadra questo codice QR con la tua app di autenticazione.",
+      "qrAlt": "Codice QR per l'app di autenticazione",
+      "manualEntry": "Oppure inserisci questa chiave a mano:",
+      "code": "Codice dell'app",
+      "confirm": "Conferma e attiva",
+      "disable": "Disattiva",
+      "disabled": "Autenticazione a due fattori disattivata",
+      "regenerate": "Nuovi codici di recupero",
+      "passwordPrompt": "Conferma con la tua password",
+      "recoveryTitle": "Codici di recupero",
+      "recoveryWarning": "Conservali in un posto sicuro. Ogni codice vale una sola volta e non verranno mostrati di nuovo.",
+      "codesSaved": "L'autenticazione a due fattori è attiva.",
+      "copy": "Copia",
+      "copied": "Codici di recupero copiati",
+      "download": "Scarica",
+      "done": "Li ho salvati"
+    }
   },
   "alerts": {
     "title": "Avvisi",
@@ -612,6 +713,8 @@
       "title": "Invita",
       "emailLabel": "Email",
       "emailHint": "Email o UPN Entra ID. Associato all'account al primo accesso.",
+      "emailHintLocal": "La persona riceve un link monouso per impostare la password.",
+      "localNote": "Dopo l'invito il link viene mostrato qui sotto. Viene anche inviato via email se le notifiche email sono configurate.",
       "roleLabel": "Ruolo",
       "submit": "Invita",
       "noEmailSent": "Non viene inviata alcuna email: dì alla persona di aprire Dupli e accedere con quell'account."
@@ -633,13 +736,30 @@
     "notifications": "Notifiche",
     "enable": "Abilita",
     "disable": "Disabilita",
+    "activationLink": "Copia link di attivazione",
+    "resetLink": "Copia link di reset",
+    "resetTotp": "Azzera 2FA",
+    "link": {
+      "activationFor": "Link di attivazione per {{email}}",
+      "resetFor": "Link di reset password per {{email}}",
+      "emailSent": "Inviato anche via email.",
+      "emailNotSent": "Non inviato via email: consegnalo tu.",
+      "expires": "scade {{when}}",
+      "copy": "Copia link",
+      "copied": "Link copiato"
+    },
     "toasts": {
       "invited": "{{email}} invitato come {{role}}",
-      "roleChanged": "{{email}} ora è {{role}}"
+      "roleChanged": "{{email}} ora è {{role}}",
+      "totpReset": "Autenticazione a due fattori azzerata per {{email}}"
     },
     "confirmDisable": {
       "title": "Disabilita utente",
       "message": "{{email}} perde l'accesso immediatamente, incluse le sessioni aperte."
+    },
+    "confirmResetTotp": {
+      "title": "Azzera autenticazione a due fattori",
+      "message": "{{email}} accederà solo con la password e potrà riattivare la 2FA. Le sessioni aperte vengono chiuse."
     },
     "confirmDelete": {
       "title": "Elimina utente",

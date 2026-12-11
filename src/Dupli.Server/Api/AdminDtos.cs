@@ -295,7 +295,9 @@ public sealed record CreateRestoreRequest
     public Guid? TargetAgentId { get; init; }
 }
 
-/// <param name="Bound">False while the invitation has not been used for a first sign-in.</param>
+/// <param name="Bound">False while the invitation has not been used: no Entra ID sign-in yet, or (Local) no password set.</param>
+/// <param name="TotpEnabled">Local mode: the user has two-factor authentication on.</param>
+/// <param name="ActivationLink">Local mode, only in the invite response: the link to hand to the invited user.</param>
 public sealed record OperatorUserDto(
     Guid Id,
     string Email,
@@ -308,7 +310,13 @@ public sealed record OperatorUserDto(
     DateTimeOffset CreatedAt,
     string CreatedBy,
     DateTimeOffset UpdatedAt,
-    string UpdatedBy);
+    string UpdatedBy,
+    bool TotpEnabled = false,
+    ActivationLinkDto? ActivationLink = null);
+
+/// <param name="Purpose"><c>activation</c> (no password yet) or <c>password_reset</c>.</param>
+/// <param name="EmailSent">The link was also emailed (a notification channel is configured and delivery worked).</param>
+public sealed record ActivationLinkDto(string Url, string Purpose, DateTimeOffset ExpiresAt, bool EmailSent);
 
 public sealed record InviteOperatorRequest(string Email, OperatorRole Role);
 

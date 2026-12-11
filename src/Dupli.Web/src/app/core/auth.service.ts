@@ -1,5 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
 import { ApiService } from './api.service';
@@ -9,11 +10,27 @@ import { Language, OPERATOR_ROLES, OperatorRole, UserInfo } from './models';
 export const XSRF_COOKIE = 'XSRF-TOKEN';
 export const XSRF_FORM_FIELD = '__RequestVerificationToken';
 
-/** Pages that work without an operator session: break-glass (/admin) and the sign-in refusal. */
-export const STANDALONE_PATHS = ['/admin', '/access-denied'];
+/**
+ * Pages that work without an operator session: break-glass (/admin), the sign-in refusal, and the Local mode
+ * sign-in, first-run setup, activation/reset and forgot-password pages.
+ */
+export const STANDALONE_PATHS = [
+  '/admin',
+  '/access-denied',
+  '/login',
+  '/setup',
+  '/activate',
+  '/forgot-password',
+];
 
 export function isStandalonePath(path: string): boolean {
   return STANDALONE_PATHS.some((p) => path === p || path.startsWith(p + '/'));
+}
+
+/** Only same-origin absolute paths are followed after sign-in; anything else (or a sign-in page) goes home. */
+export function safeReturnUrl(url: string | null | undefined): string {
+  if (!url || !url.startsWith('/') || url.startsWith('//') || url.startsWith('/\\')) return '/';
+  return isStandalonePath(url.split(/[?#]/)[0]) ? '/' : url;
 }
 
 /** True when `role` includes the permissions of `minimum`. */
@@ -31,6 +48,9 @@ export class AuthService {
   private readonly http = inject(HttpClient);
   private readonly api = inject(ApiService);
   private readonly transloco = inject(TranslocoService);
+  private readonly router = inject(Router);
+  /** False while init() runs: the router has not started yet, so redirects are full page loads. */
+  private ready = false;
   readonly user = signal<UserInfo | null>(null);
   readonly standalone = signal(false);
 
@@ -51,10 +71,20 @@ export class AuthService {
     const user = await firstValueFrom(this.http.get<UserInfo>('/bff/user'));
     this.user.set(user);
     this.transloco.setActiveLang(resolveLanguage(user.language));
+    if (
+      user.mode === 'Local' &&
+      !user.authenticated &&
+      user.setupRequired &&
+      window.location.pathname !== '/setup'
+    ) {
+      this.login();
+      await new Promise<never>(() => {});
+    }
     if (!user.authenticated && user.mode !== 'None' && !this.standalone()) {
       this.login();
       await new Promise<never>(() => {});
     }
+    this.ready = true;
   }
 
   /** Applies at once (no rebuild needed) and persists for next time, on any device. */
@@ -66,6 +96,18 @@ export class AuthService {
 
   login(): void {
     const returnUrl = window.location.pathname + window.location.search;
+    const user = this.user();
+    if (user?.mode === 'Local') {
+      // No identity provider to redirect to: the SPA has its own pages (or the setup wizard on first run).
+      const target = user.setupRequired ? '/setup' : '/login';
+      const query = user.setupRequired || returnUrl === '/' ? '' : '?returnUrl=' + encodeURIComponent(returnUrl);
+      if (this.ready) {
+        void this.router.navigateByUrl(target + query);
+      } else {
+        window.location.replace(target + query);
+      }
+      return;
+    }
     window.location.href = '/bff/login?returnUrl=' + encodeURIComponent(returnUrl);
   }
 

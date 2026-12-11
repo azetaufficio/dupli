@@ -77,6 +77,32 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/users').then((m) => m.UsersPage),
   },
   {
+    path: 'account',
+    title: 'Account · Dupli',
+    canMatch: [() => inject(AuthService).user()?.mode === 'Local'],
+    loadComponent: () => import('./pages/account').then((m) => m.AccountPage),
+  },
+  {
+    path: 'login',
+    title: 'Sign in · Dupli',
+    loadComponent: () => import('./pages/login').then((m) => m.LoginPage),
+  },
+  {
+    path: 'setup',
+    title: 'Setup · Dupli',
+    loadComponent: () => import('./pages/setup').then((m) => m.SetupPage),
+  },
+  {
+    path: 'activate',
+    title: 'Set password · Dupli',
+    loadComponent: () => import('./pages/activate').then((m) => m.ActivatePage),
+  },
+  {
+    path: 'forgot-password',
+    title: 'Forgot password · Dupli',
+    loadComponent: () => import('./pages/forgot-password').then((m) => m.ForgotPasswordPage),
+  },
+  {
     path: 'admin',
     title: 'Break-glass · Dupli',
     loadComponent: () => import('./pages/admin').then((m) => m.AdminPage),
